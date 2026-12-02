@@ -85,31 +85,47 @@ jobs:
         if: "!contains(matrix.sys.os, 'arm') && runner.os != 'Windows'"
 
       - # === Install State Tool (Windows) ===
-        # The release installer sometimes hangs on windows-2025 runners with no output after
-        # "Preparing Installer", until the job times out. Give each attempt 10 minutes and retry.
+        # Since 2026-12-01 the release installer hangs on windows-2025 runners with no output after
+        # "Preparing Installer". Try release, then beta, 5 minutes each; dump diagnostics on a hang.
         name: Install State Tool (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        timeout-minutes: 35
+        timeout-minutes: 20
         run: |
           (New-Object Net.WebClient).DownloadFile("https://platform.activestate.com/dl/cli/install.ps1", "install.ps1")
-          $installed = $false
-          for ($i = 1; $i -le 3 -and -not $installed; $i++) {
-            Write-Host "Installing State Tool, attempt $i"
-            $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', '.\install.ps1', '-n', '-b', 'release' -NoNewWindow -PassThru
+          function Dump-Diagnostics {
+            Write-Host "::group::Processes"
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'state|pwsh|powershell|MsMp|Defender' } |
+              ForEach-Object { $c = (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).CPU; "{0,7} {1,7} cpu={2} {3}" -f $_.ProcessId, $_.ParentProcessId, $c, $_.CommandLine }
+            Write-Host "::endgroup::"
+            Write-Host "::group::Defender"
+            Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object RealTimeProtectionEnabled, AntivirusEnabled, AMServiceEnabled | Format-List | Out-String | Write-Host
+            Write-Host "::endgroup::"
+            Write-Host "::group::ActiveState logs"
+            Get-ChildItem $env:LOCALAPPDATA, $env:APPDATA, $env:TEMP -Recurse -Include *.log, *.txt -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'activestate' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-15) } |
+              ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
+            Write-Host "::endgroup::"
+          }
+          $installed = $null
+          foreach ($channel in 'release', 'beta') {
+            Write-Host "Installing State Tool from the $channel channel"
+            $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', '.\install.ps1', '-n', '-b', $channel -NoNewWindow -PassThru
             $null = $p.Handle  # needed for ExitCode to be set after WaitForExit
-            if ($p.WaitForExit(600000)) {
-              $installed = ($p.ExitCode -eq 0)
-              if (-not $installed) { Write-Host "Attempt $i exited with code $($p.ExitCode)" }
+            if ($p.WaitForExit(300000)) {
+              if ($p.ExitCode -eq 0) { $installed = $channel; break }
+              Write-Host "The $channel install exited with code $($p.ExitCode)"
             } else {
-              Write-Host "Attempt $i did not finish in 10 minutes; stopping it"
-              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              Write-Host "The $channel install did not finish in 5 minutes"
+              Dump-Diagnostics
               Get-Process state-installer, state-svc, state -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             }
           }
           if (-not $installed) { Write-Error "Could not install the State Tool"; exit 1 }
-          echo "$env:LOCALAPPDATA\ActiveState\StateTool\release\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & "$env:LOCALAPPDATA\ActiveState\StateTool\release\bin\state.exe" config set optin.unstable false
+          $bin = "$env:LOCALAPPDATA\ActiveState\StateTool\$installed\bin"
+          echo $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$bin\state.exe" config set optin.unstable false
 
       - # === Install State Tool (ARM64) ===
         name: Install State Tool (ARM64)
