@@ -82,7 +82,34 @@ jobs:
       - # === Install State Tool ===
         name: Install State Tool
         uses: ActiveState/setup-state-tool@v1
-        if: "!contains(matrix.sys.os, 'arm')"
+        if: "!contains(matrix.sys.os, 'arm') && runner.os != 'Windows'"
+
+      - # === Install State Tool (Windows) ===
+        # The release installer sometimes hangs on windows-2025 runners with no output after
+        # "Preparing Installer", until the job times out. Give each attempt 10 minutes and retry.
+        name: Install State Tool (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          (New-Object Net.WebClient).DownloadFile("https://platform.activestate.com/dl/cli/install.ps1", "install.ps1")
+          $installed = $false
+          for ($i = 1; $i -le 3 -and -not $installed; $i++) {
+            Write-Host "Installing State Tool, attempt $i"
+            $p = Start-Process pwsh -ArgumentList '-NoProfile', '-File', '.\install.ps1', '-n', '-b', 'release' -NoNewWindow -PassThru
+            $null = $p.Handle  # needed for ExitCode to be set after WaitForExit
+            if ($p.WaitForExit(600000)) {
+              $installed = ($p.ExitCode -eq 0)
+              if (-not $installed) { Write-Host "Attempt $i exited with code $($p.ExitCode)" }
+            } else {
+              Write-Host "Attempt $i did not finish in 10 minutes; stopping it"
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              Get-Process state-installer, state-svc, state -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+          }
+          if (-not $installed) { Write-Error "Could not install the State Tool"; exit 1 }
+          echo "$env:LOCALAPPDATA\ActiveState\StateTool\release\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:LOCALAPPDATA\ActiveState\StateTool\release\bin\state.exe" config set optin.unstable false
 
       - # === Install State Tool (ARM64) ===
         name: Install State Tool (ARM64)
