@@ -66,6 +66,7 @@ and this project adheres to
 - Updated `github.com/andybalholm/brotli` to v1.2.7 to remediate critical CVE-2026-111497 (GHSA-9v8h-qqgm-4m35).
 - Updated `github.com/klauspost/compress` to v1.20.2 to remediate CVE-2026-116591 (GHSA-fpmh-frq8-7rj8).
 - Updated to Go 1.26.11 to remediate CVE-2026-97054 in `net/http`.
+- Updated `github.com/labstack/echo/v4` to v4.16.3 to remediate CVE-2026-118653.
 
 ## 0.48.1
 
