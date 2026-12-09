@@ -13,6 +13,7 @@ import (
 
 	"github.com/ActiveState/cli/internal/artifactcrypto"
 	"github.com/ActiveState/cli/internal/python/wheel"
+	"github.com/ActiveState/cli/pkg/platform/api/graphql/request"
 )
 
 func testKey() []byte {
@@ -172,4 +173,48 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestAddPrivateBuilderDependency(t *testing.T) {
+	userDep := request.PublishVariableDep{Dependency: request.Dependency{Name: "requests", Namespace: "language/python"}}
+	reqVars := request.PublishVariables{Dependencies: []request.PublishVariableDep{userDep}}
+
+	addPrivateBuilderDependency(&reqVars)
+	if len(reqVars.Dependencies) != 2 {
+		t.Fatalf("expected user dependency plus private-builder, got %+v", reqVars.Dependencies)
+	}
+	if reqVars.Dependencies[0].Dependency != userDep.Dependency {
+		t.Errorf("user dependency was not preserved: %+v", reqVars.Dependencies[0])
+	}
+
+	// An --edit revision inherits the private-builder; it must not be added twice.
+	addPrivateBuilderDependency(&reqVars)
+	if len(reqVars.Dependencies) != 2 {
+		t.Errorf("private-builder was added twice: %+v", reqVars.Dependencies)
+	}
+}
+
+func TestMissingMetadataError(t *testing.T) {
+	err := missingMetadataError(&wheel.MissingMetadataError{
+		Fields:    []string{"name", "version"},
+		Pyproject: "src/pyproject.toml",
+		Dynamic:   []string{"version"},
+	}, "src")
+	msg := err.Error()
+	for _, want := range []string{
+		"Could not determine the ingredient name and version",
+		"src/pyproject.toml has no 'name' in its [project] table",
+		"--name",
+		"src/pyproject.toml lists it in [project].dynamic",
+		"--version",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message does not contain %q:\n%s", want, msg)
+		}
+	}
+
+	msg = missingMetadataError(&wheel.MissingMetadataError{Fields: []string{"version"}}, "src").Error()
+	if !strings.Contains(msg, "there is no pyproject.toml in src") {
+		t.Errorf("message does not explain the missing pyproject.toml:\n%s", msg)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ import (
 	"github.com/ActiveState/cli/pkg/platform/api/graphql/request"
 )
 
-var editorFileRx = regexp.MustCompile(`file:\s*?(.*?)\.\s`)
+var editorFileRx = regexp.MustCompile(`file:\s*(.*?)\.\s`)
 
 type PublishIntegrationTestSuite struct {
 	tagsuite.Suite
@@ -388,8 +389,11 @@ authors:
 						args[k] = vp
 					}
 
+					// The test edits the file itself, so make sure no real editor is opened: otherwise `open` or
+					// `xdg-open` hands it to whatever app the runner has registered, if any.
 					cp := ts.SpawnWithOpts(
 						e2e.OptArgs(append([]string{"publish"}, args...)...),
+						e2e.OptAppendEnv("EDITOR=state-test-no-editor"),
 					)
 
 					if inv.expect.immediateOutput != "" {
@@ -450,6 +454,8 @@ authors:
 						cp.SendLine("Y")
 					} else {
 						cp.SendLine("n")
+						cp.Expect("What would you like to do instead?")
+						cp.SendLine("") // the default choice: Cancel
 						cp.Expect("Publish cancelled")
 						return
 					}
@@ -489,6 +495,9 @@ authors:
 // The ingredient is published under a unique, random name. Published private
 // ingredients cannot be deleted, so the name must never collide across runs.
 func (suite *PublishIntegrationTestSuite) TestPublishBuildEncrypted() {
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		suite.T().Skip("The Python project this installs into has no Linux/arm64 platform")
+	}
 	suite.OnlyRunForTags(tagsuite.Publish)
 
 	ts := e2e.New(suite.T(), false)
@@ -518,7 +527,13 @@ func (suite *PublishIntegrationTestSuite) TestPublishBuildEncrypted() {
 	suite.Require().NoError(os.MkdirAll(filepath.Join(srcDir, "greeting"), 0755))
 	suite.Require().NoError(fileutils.WriteFile(
 		filepath.Join(srcDir, "greeting", "__init__.py"),
-		[]byte(fmt.Sprintf("print(%q)\n", sentinel)),
+		[]byte(fmt.Sprintf("import six\nprint(%q)\n", sentinel)),
+	))
+	// A pyproject.toml dependency must be published as an ingredient dependency
+	// and installed alongside the private ingredient, or the import above fails.
+	suite.Require().NoError(fileutils.WriteFile(
+		filepath.Join(srcDir, "pyproject.toml"),
+		[]byte("[project]\ndependencies = [\"six>=1\"]\n"),
 	))
 
 	// Create a fresh project under the testing org. `state publish --build`
