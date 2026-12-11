@@ -67,6 +67,8 @@ and this project adheres to
 - Updated `github.com/klauspost/compress` to v1.20.2 to remediate CVE-2026-116591 (GHSA-fpmh-frq8-7rj8).
 - Updated to Go 1.26.11 to remediate CVE-2026-97054 in `net/http`.
 - Updated `github.com/labstack/echo/v4` to v4.16.3 to remediate CVE-2026-118653.
+- Updated to Go 1.27.5 and `golang.org/x/net` v0.64.0 to remediate CVE-2026-97044, CVE-2026-97047, CVE-2026-97048,
+  CVE-2026-97049, CVE-2026-97050 and CVE-2026-97053 in `net/http`, `mime/multipart` and `encoding/json`.
 
 ## 0.48.1
 
