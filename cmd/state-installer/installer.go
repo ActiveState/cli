@@ -103,6 +103,12 @@ func (i *Installer) Install() (rerr error) {
 	if err := fileutils.MkdirUnlessExists(i.path); err != nil {
 		return errs.Wrap(err, "Could not create target directory: %s", i.path)
 	}
+	if isAdmin {
+		// The install dir goes on the system PATH: only administrators may write to it
+		if err := osutils.LockDirToAdmins(i.path); err != nil {
+			return errs.Wrap(err, "Could not restrict write access to %s to administrators", i.path)
+		}
+	}
 
 	// Prepare bin targets is an OS specific method that will ensure we don't run into conflicts while installing
 	if err := i.PrepareBinTargets(); err != nil {

@@ -220,6 +220,16 @@ func (d *Deploy) configure(params *Params) error {
 
 	env := rti.Env(false).Variables
 
+	if !params.UserScope {
+		// The runtime is about to go on the system PATH: only administrators may write to it
+		if rt.GOOS == "windows" {
+			d.output.Notice(locale.Tl("deploy_lock_dir", "Restricting write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators, as it goes on the system PATH", params.Path))
+		}
+		if err := osutils.LockDirToAdmins(params.Path); err != nil {
+			return locale.WrapError(err, "err_deploy_lock_dir", "Could not restrict write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators.", params.Path)
+		}
+	}
+
 	// Configure available shells
 	err = subshell.ConfigureAvailableShells(d.subshell, d.cfg, env, sscommon.DeployID, params.UserScope)
 	if err != nil {
