@@ -39,10 +39,15 @@ func LockDirToAdmins(dir string) error {
 		return errs.Wrap(err, "Could not lock %s to administrators", dir)
 	}
 
-	// An empty DACL set as unprotected leaves an entry with only what it inherits from its parent
-	inheritOnly, err := windows.ACLFromEntries(nil, nil)
+	// An empty DACL set as unprotected leaves an entry with only what it inherits from its parent. It must be a real
+	// empty ACL: windows.ACLFromEntries(nil, nil) gives a NULL one, which leaves explicit grants in place.
+	emptySD, err := windows.SecurityDescriptorFromString("D:")
 	if err != nil {
-		return errs.Wrap(err, "Could not create empty ACL")
+		return errs.Wrap(err, "Could not parse empty security descriptor")
+	}
+	inheritOnly, _, err := emptySD.DACL()
+	if err != nil {
+		return errs.Wrap(err, "Could not read empty DACL")
 	}
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
