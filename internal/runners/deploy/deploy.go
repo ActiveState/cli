@@ -95,6 +95,10 @@ func (d *Deploy) Run(params *Params) error {
 		if !isAdmin {
 			return locale.NewError("err_deploy_admin_privileges_required", "Administrator rights are required for this command to modify the system PATH.  If you want to deploy to the user environment, please adjust the command line flags.")
 		}
+		if rt.GOOS == "windows" && params.Path == "" {
+			// The deploy directory is locked to administrators, recursively. Never guess it from the working directory.
+			return locale.NewInputError("err_deploy_system_path_required", "Deploying to the system PATH restricts the deploy directory to administrators, so it needs an explicit directory. Please pass [ACTIONABLE]--path[/RESET], or use [ACTIONABLE]--user[/RESET] to deploy to the user environment.")
+		}
 	}
 
 	commitID, err := d.commitID(params.Namespace)

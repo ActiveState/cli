@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/ActiveState/cli/internal/errs"
+	"github.com/ActiveState/cli/internal/osutils/user"
 	"golang.org/x/sys/windows"
 )
 
@@ -21,6 +22,13 @@ const lockedDirSDDL = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9
 // Every entry under dir is owned by Administrators and reset to inherit from dir alone, so a file a user planted
 // before the install neither keeps its owner nor an explicit grant. Links are not followed.
 func LockDirToAdmins(dir string) error {
+	home, err := user.HomeDir()
+	if err != nil {
+		return errs.Wrap(err, "Could not determine home directory")
+	}
+	if err := CheckLockTarget(dir, home); err != nil {
+		return err
+	}
 	sd, err := windows.SecurityDescriptorFromString(lockedDirSDDL)
 	if err != nil {
 		return errs.Wrap(err, "Could not parse security descriptor")

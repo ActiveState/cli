@@ -21,6 +21,7 @@ import (
 	"github.com/ActiveState/cli/internal/multilog"
 	"github.com/ActiveState/cli/internal/osutils"
 	"github.com/ActiveState/cli/internal/osutils/autostart"
+	"github.com/ActiveState/cli/internal/osutils/user"
 	"github.com/ActiveState/cli/internal/output"
 	"github.com/ActiveState/cli/internal/prompt"
 	"github.com/ActiveState/cli/internal/rtutils/ptr"
@@ -104,9 +105,17 @@ func (i *Installer) Install() (rerr error) {
 		return errs.Wrap(err, "Could not create target directory: %s", i.path)
 	}
 	if isAdmin {
-		// The install dir goes on the system PATH: only administrators may write to it
-		if err := osutils.LockDirToAdmins(i.path); err != nil {
-			return errs.Wrap(err, "Could not restrict write access to %s to administrators", i.path)
+		// The install dir goes on the system PATH: only administrators may write to it. The default install dir under
+		// the user's profile is already writable by that user, SYSTEM and Administrators only, and locking it to
+		// administrators would make every later non-elevated auto-update fail with access denied.
+		underProfile, err := i.isUnderUserProfile()
+		if err != nil {
+			return errs.Wrap(err, "Could not determine whether %s is under the user profile", i.path)
+		}
+		if !underProfile {
+			if err := osutils.LockDirToAdmins(i.path); err != nil {
+				return errs.Wrap(err, "Could not restrict write access to %s to administrators", i.path)
+			}
 		}
 	}
 
@@ -268,4 +277,13 @@ func installedOnPath(installRoot, channel string) (bool, string, error) {
 	}
 
 	return false, installRoot, nil
+}
+
+// isUnderUserProfile returns whether the install path is inside the current user's home directory.
+func (i *Installer) isUnderUserProfile() (bool, error) {
+	home, err := user.HomeDir()
+	if err != nil {
+		return false, errs.Wrap(err, "Could not determine home directory")
+	}
+	return fileutils.PathContainsParent(i.path, home)
 }

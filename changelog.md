@@ -72,7 +72,10 @@ and this project adheres to
 - On Windows, an elevated install (`state deploy` without `--user`, or the State Tool installer run as administrator)
   no longer leaves the installed directory writable by every user, nor puts it ahead of the Windows directories in the
   system `PATH` (CWE-427). The directory is now owned by Administrators, with write access for SYSTEM and
-  Administrators only, and its `PATH` entries go after the Windows directories.
+  Administrators only, and its `PATH` entries go after the Windows directories. `state deploy` to the system `PATH` on
+  Windows now requires an explicit `--path`, and neither it nor the installer will restrict a drive root or a directory
+  that contains your home directory. An install under your user profile is left as it is, so non-elevated updates keep
+  working.
 
 ## 0.48.1
 
