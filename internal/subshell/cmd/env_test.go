@@ -291,3 +291,58 @@ func TestCleanPath(t *testing.T) {
 	cleaned = cleanPath(path, strings.Join([]string{"bar", "baz/quux"}, string(os.PathListSeparator)))
 	assert.Equal(t, cleaned, "foo")
 }
+
+func TestSystemPathWith(t *testing.T) {
+	const sep = ";"
+	join := func(entries ...string) string { return strings.Join(entries, sep) }
+	const root = `C:\Windows`
+
+	tests := []struct {
+		name    string
+		current string
+		entries string
+		want    string
+	}{
+		{
+			name:    "goes after the Windows directories, ahead of later entries",
+			current: join(`%SystemRoot%\system32`, `%SystemRoot%`, `%SYSTEMROOT%\System32\Wbem`, `C:\Program Files\Git\cmd`),
+			entries: join(`C:\Perl64\bin`, `C:\Perl64\site\bin`),
+			want:    join(`%SystemRoot%\system32`, `%SystemRoot%`, `%SYSTEMROOT%\System32\Wbem`, `C:\Perl64\bin`, `C:\Perl64\site\bin`, `C:\Program Files\Git\cmd`),
+		},
+		{
+			name:    "an entry ahead of the Windows directories stays ahead of them",
+			current: join(`C:\ProgramData\Oracle\Java\javapath`, `C:\Windows\system32`, `C:\Windows`, `C:\Tools`),
+			entries: `C:\Perl64\bin`,
+			want:    join(`C:\ProgramData\Oracle\Java\javapath`, `C:\Windows\system32`, `C:\Windows`, `C:\Perl64\bin`, `C:\Tools`),
+		},
+		{
+			name:    "matches the expanded root and %windir% without regard to case",
+			current: join(`c:\windows\System32`, `%windir%\System32\WindowsPowerShell\v1.0\`, `D:\Other`),
+			entries: `C:\Perl64\bin`,
+			want:    join(`c:\windows\System32`, `%windir%\System32\WindowsPowerShell\v1.0\`, `C:\Perl64\bin`, `D:\Other`),
+		},
+		{
+			name:    "a sibling of the Windows directory is not a Windows directory",
+			current: join(`C:\Windows\system32`, `C:\WindowsApps`, `C:\Windows.old\bin`),
+			entries: `C:\Perl64\bin`,
+			want:    join(`C:\Windows\system32`, `C:\Perl64\bin`, `C:\WindowsApps`, `C:\Windows.old\bin`),
+		},
+		{
+			name:    "with no Windows directory the entries go last",
+			current: join(`C:\Tools`, `D:\Other`),
+			entries: `C:\Perl64\bin`,
+			want:    join(`C:\Tools`, `D:\Other`, `C:\Perl64\bin`),
+		},
+		{
+			name:    "an empty PATH becomes the entries",
+			current: "",
+			entries: `C:\Perl64\bin`,
+			want:    `C:\Perl64\bin`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, systemPathWith(tt.current, tt.entries, root))
+		})
+	}
+}

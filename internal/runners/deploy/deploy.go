@@ -95,6 +95,10 @@ func (d *Deploy) Run(params *Params) error {
 		if !isAdmin {
 			return locale.NewError("err_deploy_admin_privileges_required", "Administrator rights are required for this command to modify the system PATH.  If you want to deploy to the user environment, please adjust the command line flags.")
 		}
+		if rt.GOOS == "windows" && params.Path == "" {
+			// The deploy directory is locked to administrators, recursively. Never guess it from the working directory.
+			return locale.NewInputError("err_deploy_system_path_required", "Deploying to the system PATH restricts the deploy directory to administrators, so it needs an explicit directory. Please pass [ACTIONABLE]--path[/RESET], or use [ACTIONABLE]--user[/RESET] to deploy to the user environment.")
+		}
 	}
 
 	commitID, err := d.commitID(params.Namespace)
@@ -219,6 +223,16 @@ func (d *Deploy) configure(params *Params) error {
 	d.output.Notice(output.Title(locale.Tr("deploy_configure_shell", d.subshell.Shell())))
 
 	env := rti.Env(false).Variables
+
+	if !params.UserScope {
+		// The runtime is about to go on the system PATH: only administrators may write to it
+		if rt.GOOS == "windows" {
+			d.output.Notice(locale.Tl("deploy_lock_dir", "Restricting write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators, as it goes on the system PATH", params.Path))
+		}
+		if err := osutils.LockDirToAdmins(params.Path); err != nil {
+			return locale.WrapError(err, "err_deploy_lock_dir", "Could not restrict write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators.", params.Path)
+		}
+	}
 
 	// Configure available shells
 	err = subshell.ConfigureAvailableShells(d.subshell, d.cfg, env, sscommon.DeployID, params.UserScope)
