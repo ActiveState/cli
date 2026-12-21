@@ -11,7 +11,11 @@ import (
 // directory or any directory that contains it. Locking re-owns and resets the ACL of everything beneath the directory,
 // so on one of those it would rewrite ownership on files that are not part of the install.
 func CheckLockTarget(dir, home string) error {
-	clean := filepath.Clean(dir)
+	// Resolve a relative dir first: ".." or "." says nothing about what it points at until it is absolute
+	clean, err := filepath.Abs(dir)
+	if err != nil {
+		return errs.Wrap(err, "Could not resolve %s", dir)
+	}
 	if filepath.Dir(clean) == clean {
 		return errs.New("refusing to restrict %s: it is a filesystem root", dir)
 	}
