@@ -21,12 +21,16 @@ const lockedDirSDDL = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9
 // LockDirToAdmins makes dir and everything under it writable by administrators only. An elevated install that puts a
 // directory on the system PATH must call it: a directory created under a drive root inherits the root's ACL, which
 // lets any user create files there, and a file planted on the system PATH runs as whoever invokes it (CWE-427).
+//
+// It refuses, before changing anything, a dir that CheckLockTarget refuses, a dir that is or lies below a link or
+// junction, and a dir that already exists or has a parent owned by someone other than SYSTEM, Administrators,
+// TrustedInstaller or the account running the lock (that owner could have put files in it, or could rename the locked
+// folder and put their own in its place).
+//
 // Every file and folder under dir is owned by Administrators and reset to inherit from dir alone, so a file a user
-// planted before the install neither keeps its owner nor an explicit grant. A link or junction is never followed: its
-// own owner and ACL are reset the same way, and it must lead to a target inside dir or owned by SYSTEM,
-// Administrators, TrustedInstaller or the account running the lock, otherwise the lock fails (a link a user planted
-// would keep dir's contents writable through it).
-// The target of a link that leaves dir is only checked for its owner, not locked.
+// planted before the install neither keeps its owner nor an explicit grant. A link or junction under dir is never
+// followed: its own owner and ACL are reset the same way, and the lock fails unless it leads to somewhere inside dir,
+// since nothing outside dir is locked.
 func LockDirToAdmins(dir string) error {
 	home, err := user.HomeDir()
 	if err != nil {
@@ -37,6 +41,13 @@ func LockDirToAdmins(dir string) error {
 		protected = append(protected, os.Getenv(env))
 	}
 	if err := CheckLockTarget(dir, home, protected...); err != nil {
+		return err
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return errs.Wrap(err, "Could not resolve %s", dir)
+	}
+	if err := checkLockParents(dir); err != nil {
 		return err
 	}
 	sd, err := windows.SecurityDescriptorFromString(lockedDirSDDL)
@@ -86,11 +97,66 @@ func LockDirToAdmins(dir string) error {
 	})
 }
 
-// trustedOwners are the owners a link target may have besides the account running the lock: SYSTEM, Administrators and
-// TrustedInstaller.
+// trustedOwners are the owners a parent of the locked folder may have besides the account running the lock: SYSTEM,
+// Administrators and TrustedInstaller.
 var trustedOwners = []string{"S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
 
-// lockLink resets the owner and ACL of the link itself, not of its target, then refuses a target a user could change.
+// checkLockParents refuses a dir that is a link or junction or lies below one, and a dir that exists or has a parent
+// owned by anyone but a trusted owner or the account running the lock.
+func checkLockParents(dir string) error {
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return errs.Wrap(err, "Could not read the account running the lock")
+	}
+	for p := dir; ; {
+		fi, err := os.Lstat(p)
+		switch {
+		case err == nil && fi.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			return errs.New("refusing to restrict %s: %s is a link or junction", dir, p)
+		case err == nil:
+			owner, err := ownerOf(p)
+			if err != nil {
+				return err
+			}
+			if !isTrustedOwner(owner, tu.User.Sid) {
+				if p == dir {
+					return errs.New("refusing to restrict %s: it already exists and is owned by %s, who may have put files in it", dir, owner)
+				}
+				return errs.New("refusing to restrict %s: its parent %s is owned by %s, who could replace it", dir, p, owner)
+			}
+		case err != nil && !os.IsNotExist(err):
+			return errs.Wrap(err, "Could not inspect %s", p)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return nil
+		}
+		p = parent
+	}
+}
+
+func ownerOf(path string) (*windows.SID, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, errs.Wrap(err, "Could not read the owner of %s", path)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		return nil, errs.Wrap(err, "Could not read the owner of %s", path)
+	}
+	return owner, nil
+}
+
+func isTrustedOwner(owner, runningAccount *windows.SID) bool {
+	for _, trusted := range trustedOwners {
+		if owner.String() == trusted {
+			return true
+		}
+	}
+	return windows.EqualSid(owner, runningAccount)
+}
+
+// lockLink resets the owner and ACL of the link itself, not of its target, then refuses a link that leaves dir.
 func lockLink(path, dir string, owner *windows.SID, dacl *windows.ACL) error {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -114,27 +180,19 @@ func lockLink(path, dir string, owner *windows.SID, dacl *windows.ACL) error {
 	if err != nil {
 		return errs.Wrap(err, "Refusing link %s: it does not lead anywhere that can be checked", path)
 	}
-	if resolvedDir, err := finalPath(dir); err == nil && containsDir(resolvedDir, target) {
-		return nil
-	}
-	sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	resolvedDir, err := finalPath(dir)
 	if err != nil {
-		return errs.Wrap(err, "Could not read the owner of %s, the target of link %s", target, path)
+		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
-	targetOwner, _, err := sd.Owner()
-	if err != nil || targetOwner == nil {
-		return errs.Wrap(err, "Could not read the owner of %s, the target of link %s", target, path)
+	if !containsDir(resolvedDir, target) {
+		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, target)
 	}
-	for _, trusted := range trustedOwners {
-		if targetOwner.String() == trusted {
-			return nil
-		}
-	}
-	// The account running the lock is an administrator, and it controls what it owns anyway
-	if tu, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && windows.EqualSid(targetOwner, tu.User.Sid) {
-		return nil
-	}
-	return errs.New("Refusing link %s: its target %s is owned by %s, so a user can change what runs through it", path, target, targetOwner)
+	return nil
+}
+
+// resolveLinks returns path with every link and junction in it followed.
+func resolveLinks(path string) (string, error) {
+	return finalPath(path)
 }
 
 // finalPath returns the path the operating system resolves path to once every link in it is followed. It fails when

@@ -8,13 +8,14 @@ import (
 )
 
 // CheckLockTarget refuses a directory that LockDirToAdmins must never take over: a filesystem root, the home
-// directory or any directory that contains it, the directory that holds the profiles and any other profile, and each
+// directory or any directory that contains it, the directory that holds the profiles and anything in another user's profile, and each
 // of the protected directories given (the caller names the system folders, such as Program Files). Locking re-owns and
 // resets the ACL of everything beneath the directory, so on one of those it would rewrite ownership on files that are
 // not part of the install.
 //
 // A path is judged by what it points at, not by how it is spelled: it is made absolute, and links in it are resolved
-// as well, so a junction to the profiles directory is refused like the directory itself.
+// as well (junctions included on Windows, see resolveLinks), so a junction to the profiles directory is refused like
+// the directory itself.
 func CheckLockTarget(dir, home string, protected ...string) error {
 	// Resolve a relative dir first: ".." or "." says nothing about what it points at until it is absolute
 	abs, err := filepath.Abs(dir)
@@ -50,8 +51,10 @@ func CheckLockTarget(dir, home string, protected ...string) error {
 			}
 		}
 		for _, root := range profilesRoots {
-			if sameDir(candidate, root) || sameDir(filepath.Dir(candidate), root) {
-				return errs.New("refusing to restrict %s: it holds, or is, a user profile", dir)
+			if sameDir(candidate, root) || (containsDir(root, candidate) && !underAny(candidate, homes)) {
+				// Another user's profile, or anything in it: that user controls the parents and could swap the
+				// locked folder out for their own
+				return errs.New("refusing to restrict %s: it holds, or is in, another user's profile", dir)
 			}
 		}
 	}
@@ -75,7 +78,7 @@ func spellings(path string) []string {
 func resolveExisting(path string) string {
 	rest := ""
 	for p := path; ; {
-		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		if resolved, err := resolveLinks(p); err == nil {
 			return filepath.Join(resolved, rest)
 		}
 		parent := filepath.Dir(p)
@@ -90,6 +93,16 @@ func resolveExisting(path string) string {
 // Paths on Windows compare case-insensitively; being conservative on other systems only refuses more.
 func sameDir(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+// underAny reports whether path is one of dirs or lies below one of them.
+func underAny(path string, dirs []string) bool {
+	for _, d := range dirs {
+		if sameDir(path, d) || containsDir(d, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // containsDir reports whether child lies below parent.

@@ -73,12 +73,16 @@ and this project adheres to
   no longer leaves the installed directory writable by every user, nor puts it ahead of the Windows directories in the
   system `PATH` (CWE-427). The directory is now owned by Administrators, with write access for SYSTEM and
   Administrators only, and its `PATH` entries go after the Windows directories. `state deploy` to the system `PATH` on
-  Windows now requires an explicit `--path`, locks that directory before the runtime is installed into it, and refuses
-  a drive root, the profiles directory, your home directory or a directory containing it, and system folders such as
-  `Program Files`. A link or junction left in the directory fails the lock unless it leads to a target owned by
-  SYSTEM, Administrators, TrustedInstaller or the account running the lock. The State Tool installer does not restrict
-  an install under your user profile, so non-elevated updates keep working. Existing installs keep their old
-  permissions and `PATH` position until `state deploy --path <dir>` or the installer is run again as administrator.
+  Windows now requires an explicit `--path`. The one-shot `state deploy`, and an elevated `state deploy install
+  --path`, lock that directory before the runtime is installed into it; a separate `state deploy configure` locks a
+  runtime installed without elevation only afterwards, and refuses one that a project file's `cache:` put outside
+  `--path`. The lock refuses a drive root, the profiles directory, your home directory or a directory containing it,
+  anything in another user's profile, system folders such as `Program Files`, a directory that is or lies below a link
+  or junction, and a directory that exists or has a parent owned by anyone but SYSTEM, Administrators,
+  TrustedInstaller or the installing administrator. It fails on a link or junction inside the directory that leads
+  outside it. The State Tool installer does not restrict an install under your user profile, so non-elevated updates
+  keep working. Existing installs keep their old permissions and `PATH` position until `state deploy --path <dir>` or
+  the installer is run again as administrator.
 
 ## 0.48.1
 

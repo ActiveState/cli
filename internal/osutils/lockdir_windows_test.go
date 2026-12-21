@@ -119,22 +119,100 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("a junction to a folder owned by the account running the lock is accepted", func(t *testing.T) {
-		// An elevated token's files are owned by the Administrators group on some machines and by the user account
-		// on others (a CI runner), so pin the user account explicitly.
-		tu, err := windows.GetCurrentProcessToken().GetTokenUser()
-		require.NoError(t, err)
-		target := t.TempDir()
-		require.NoError(t, windows.SetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, tu.User.Sid, nil, nil, nil))
-		require.Equal(t, tu.User.Sid.String(), ownerOf(target))
-		dir := t.TempDir()
-		mkJunction(filepath.Join(dir, "out"), target)
-		assert.NoError(t, LockDirToAdmins(dir))
-	})
-
-	t.Run("a junction to an Administrators-owned folder outside the tree is accepted", func(t *testing.T) {
+	t.Run("a junction that leaves the tree fails the lock, whoever owns its target", func(t *testing.T) {
 		dir := t.TempDir()
 		mkJunction(filepath.Join(dir, "out"), t.TempDir())
-		assert.NoError(t, LockDirToAdmins(dir))
+		assert.Error(t, LockDirToAdmins(dir))
+	})
+
+	t.Run("a lock target that is itself a junction is refused before anything changes", func(t *testing.T) {
+		target := t.TempDir()
+		before := sddl(t, target)
+		link := filepath.Join(t.TempDir(), "Perl64")
+		mkJunction(link, target)
+		assert.Error(t, LockDirToAdmins(link))
+		assert.Equal(t, before, sddl(t, target), "the junction's target is left alone")
+	})
+
+	t.Run("a lock target below a junction is refused", func(t *testing.T) {
+		target := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(target, "Perl64"), 0755))
+		link := filepath.Join(t.TempDir(), "alias")
+		mkJunction(link, target)
+		assert.Error(t, LockDirToAdmins(filepath.Join(link, "Perl64")))
+	})
+
+	t.Run("the guard follows a junction to the profiles directory", func(t *testing.T) {
+		base := t.TempDir()
+		users := filepath.Join(base, "Users")
+		home := filepath.Join(users, "me")
+		require.NoError(t, os.MkdirAll(home, 0755))
+		alias := filepath.Join(base, "Alias")
+		mkJunction(alias, users)
+		assert.Error(t, CheckLockTarget(alias, home), "a junction to the folder that holds home")
+		assert.Error(t, CheckLockTarget(filepath.Join(alias, "other"), home), "another profile through the junction")
+		assert.NoError(t, CheckLockTarget(filepath.Join(alias, "me", "Perl64"), home), "below home through the junction")
+	})
+}
+
+func TestLockDirToAdminsUntrustedParent(t *testing.T) {
+	isAdmin, err := IsAdmin()
+	require.NoError(t, err)
+	if !isAdmin {
+		t.Skip("setting another owner needs an elevated token")
+	}
+	enablePrivilege(t, "SeRestorePrivilege")
+
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "Perl64")
+	require.NoError(t, os.Mkdir(dir, 0755))
+	users, err := windows.StringToSid("S-1-5-32-545")
+	require.NoError(t, err)
+	require.NoError(t, windows.SetNamedSecurityInfo(parent, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, users, nil, nil, nil))
+	t.Cleanup(func() {
+		admins, _ := windows.StringToSid("S-1-5-32-544")
+		_ = windows.SetNamedSecurityInfo(parent, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil)
+	})
+
+	before := sddl(t, dir)
+	assert.Error(t, LockDirToAdmins(dir), "a parent a non-administrator owns could have the locked folder swapped out")
+	assert.Equal(t, before, sddl(t, dir), "nothing is changed when the lock is refused")
+}
+
+func TestLockDirToAdminsUntrustedTarget(t *testing.T) {
+	isAdmin, err := IsAdmin()
+	require.NoError(t, err)
+	if !isAdmin {
+		t.Skip("setting another owner needs an elevated token")
+	}
+	enablePrivilege(t, "SeRestorePrivilege")
+
+	dir := t.TempDir()
+	users, err := windows.StringToSid("S-1-5-32-545")
+	require.NoError(t, err)
+	require.NoError(t, windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, users, nil, nil, nil))
+	t.Cleanup(func() {
+		admins, _ := windows.StringToSid("S-1-5-32-544")
+		_ = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, admins, nil, nil, nil)
+	})
+
+	before := sddl(t, dir)
+	assert.Error(t, LockDirToAdmins(dir), "a folder a non-administrator created may already hold their files")
+	assert.Equal(t, before, sddl(t, dir), "nothing is changed when the lock is refused")
+}
+
+// enablePrivilege enables a privilege the elevated test token holds but has disabled.
+func enablePrivilege(t *testing.T, name string) {
+	var luid windows.LUID
+	require.NoError(t, windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr(name), &luid))
+	var token windows.Token
+	require.NoError(t, windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token))
+	tp := windows.Tokenprivileges{PrivilegeCount: 1}
+	tp.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
+	require.NoError(t, windows.AdjustTokenPrivileges(token, false, &tp, 0, nil, nil))
+	t.Cleanup(func() {
+		tp.Privileges[0].Attributes = 0
+		_ = windows.AdjustTokenPrivileges(token, false, &tp, 0, nil, nil)
+		token.Close()
 	})
 }

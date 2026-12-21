@@ -20,6 +20,7 @@ func TestCheckLockTarget(t *testing.T) {
 	assert.Error(t, CheckLockTarget(filepath.Join(root, "USERS", "ME"), home), "case-insensitive")
 	assert.Error(t, CheckLockTarget(home+string(filepath.Separator), home), "trailing separator")
 	assert.Error(t, CheckLockTarget(filepath.Join(root, "Users", "other"), home), "another profile")
+	assert.Error(t, CheckLockTarget(filepath.Join(root, "Users", "other", "Perl64"), home), "anything in another profile")
 
 	assert.NoError(t, CheckLockTarget(filepath.Join(root, "Perl64"), home))
 	assert.NoError(t, CheckLockTarget(filepath.Join(home, "AppData", "x"), home), "below home is not refused here")

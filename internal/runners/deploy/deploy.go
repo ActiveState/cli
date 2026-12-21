@@ -106,6 +106,7 @@ func (d *Deploy) Run(params *Params) error {
 		return locale.WrapError(err, "err_deploy_commitid", "Could not grab commit ID for project: {{.V0}}.", params.Namespace.String())
 	}
 
+	explicitPath := params.Path != ""
 	if params.Path == "" {
 		params.Path, err = os.Getwd()
 		if err != nil {
@@ -113,7 +114,9 @@ func (d *Deploy) Run(params *Params) error {
 		}
 	}
 
-	if d.step == UnsetStep && !params.UserScope && rt.GOOS == "windows" {
+	if lockFirst, err := d.locksBeforeInstall(params, explicitPath); err != nil {
+		return err
+	} else if lockFirst {
 		// Lock the directory before the runtime is written into it. Under a drive root it would otherwise keep the
 		// inherited rights of Users to create files for the whole install, and a file planted then survives the lock.
 		if err := fileutils.MkdirUnlessExists(params.Path); err != nil {
@@ -216,6 +219,26 @@ func (d *Deploy) install(params *Params, commitID strfmt.UUID) (rerr error) {
 	return nil
 }
 
+// locksBeforeInstall reports whether Run must lock params.Path before installing into it: on Windows, for a one-shot
+// deploy to the system PATH, and for an elevated `state deploy install` given an explicit --path, whose runtime an
+// elevated `state deploy configure` would later put on the system PATH. The cwd is never locked.
+func (d *Deploy) locksBeforeInstall(params *Params, explicitPath bool) (bool, error) {
+	if rt.GOOS != "windows" || !explicitPath {
+		return false, nil
+	}
+	switch d.step {
+	case UnsetStep:
+		return !params.UserScope, nil
+	case InstallStep:
+		isAdmin, err := osutils.IsAdmin()
+		if err != nil {
+			return false, errs.Wrap(err, "Could not check for administrator rights")
+		}
+		return isAdmin, nil
+	}
+	return false, nil
+}
+
 // lockForSystemPath restricts write access to dir to administrators, as the runtime in it is going on the system PATH.
 func (d *Deploy) lockForSystemPath(dir string) error {
 	if rt.GOOS == "windows" {
@@ -247,8 +270,14 @@ func (d *Deploy) configure(params *Params) error {
 	env := rti.Env(false).Variables
 
 	if !params.UserScope {
-		// Lock the folder that goes on the PATH. It is params.Path unless an existing project file's cache: put the
-		// runtime elsewhere. Run has already locked params.Path before the install; this is the re-check.
+		// The folder that goes on the PATH is rti.Path(). An existing project file's cache: can put it outside
+		// --path, where nothing locked it before the install, so refuse that rather than lock it after the fact.
+		if rt.GOOS == "windows" {
+			if inside, err := fileutils.PathContainsParent(rti.Path(), params.Path); err != nil || !inside {
+				return locale.NewInputError("err_deploy_runtime_outside_path", "The runtime at [ACTIONABLE]{{.V0}}[/RESET] is not inside [ACTIONABLE]{{.V1}}[/RESET], so it cannot be put on the system PATH. Remove the [ACTIONABLE]cache:[/RESET] setting from the project file, or deploy with [ACTIONABLE]--user[/RESET].", rti.Path(), params.Path)
+			}
+		}
+		// Run locked params.Path before the install; this re-checks the runtime folder inside it
 		if err := d.lockForSystemPath(rti.Path()); err != nil {
 			return err
 		}
