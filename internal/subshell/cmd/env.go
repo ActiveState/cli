@@ -160,7 +160,7 @@ func systemPathWith(current, entries, windowsRoot string) string {
 // isWindowsDir reports whether a PATH entry is the Windows directory or lies under it, named either through
 // %SystemRoot% or %windir% or by its expanded path.
 func isWindowsDir(entry, windowsRoot string) bool {
-	entry = strings.ToLower(strings.TrimSpace(entry))
+	entry = strings.ToLower(strings.Trim(strings.TrimSpace(entry), `"`))
 	roots := []string{"%systemroot%", "%windir%"}
 	if windowsRoot != "" {
 		roots = append(roots, strings.ToLower(strings.TrimRight(windowsRoot, `\/`)))

@@ -113,6 +113,17 @@ func (d *Deploy) Run(params *Params) error {
 		}
 	}
 
+	if d.step == UnsetStep && !params.UserScope && rt.GOOS == "windows" {
+		// Lock the directory before the runtime is written into it. Under a drive root it would otherwise keep the
+		// inherited rights of Users to create files for the whole install, and a file planted then survives the lock.
+		if err := fileutils.MkdirUnlessExists(params.Path); err != nil {
+			return locale.WrapError(err, "err_deploy_mkdir", "Could not create [ACTIONABLE]{{.V0}}[/RESET].", params.Path)
+		}
+		if err := d.lockForSystemPath(params.Path); err != nil {
+			return err
+		}
+	}
+
 	logging.Debug("runSteps: %s", d.step.String())
 
 	if d.step == UnsetStep || d.step == InstallStep {
@@ -205,6 +216,17 @@ func (d *Deploy) install(params *Params, commitID strfmt.UUID) (rerr error) {
 	return nil
 }
 
+// lockForSystemPath restricts write access to dir to administrators, as the runtime in it is going on the system PATH.
+func (d *Deploy) lockForSystemPath(dir string) error {
+	if rt.GOOS == "windows" {
+		d.output.Notice(locale.Tl("deploy_lock_dir", "Restricting write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators, as it goes on the system PATH", dir))
+	}
+	if err := osutils.LockDirToAdmins(dir); err != nil {
+		return locale.WrapError(err, "err_deploy_lock_dir", "Could not restrict write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators.", dir)
+	}
+	return nil
+}
+
 func (d *Deploy) configure(params *Params) error {
 	proj, err := project.FromPath(params.Path)
 	if err != nil {
@@ -225,12 +247,10 @@ func (d *Deploy) configure(params *Params) error {
 	env := rti.Env(false).Variables
 
 	if !params.UserScope {
-		// The runtime is about to go on the system PATH: only administrators may write to it
-		if rt.GOOS == "windows" {
-			d.output.Notice(locale.Tl("deploy_lock_dir", "Restricting write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators, as it goes on the system PATH", params.Path))
-		}
-		if err := osutils.LockDirToAdmins(params.Path); err != nil {
-			return locale.WrapError(err, "err_deploy_lock_dir", "Could not restrict write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators.", params.Path)
+		// Lock the folder that goes on the PATH. It is params.Path unless an existing project file's cache: put the
+		// runtime elsewhere. Run has already locked params.Path before the install; this is the re-check.
+		if err := d.lockForSystemPath(rti.Path()); err != nil {
+			return err
 		}
 	}
 

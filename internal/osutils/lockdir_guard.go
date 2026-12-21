@@ -7,26 +7,93 @@ import (
 	"github.com/ActiveState/cli/internal/errs"
 )
 
-// CheckLockTarget refuses a directory that LockDirToAdmins must never take over: a filesystem root, or the home
-// directory or any directory that contains it. Locking re-owns and resets the ACL of everything beneath the directory,
-// so on one of those it would rewrite ownership on files that are not part of the install.
-func CheckLockTarget(dir, home string) error {
+// CheckLockTarget refuses a directory that LockDirToAdmins must never take over: a filesystem root, the home
+// directory or any directory that contains it, the directory that holds the profiles and any other profile, and each
+// of the protected directories given (the caller names the system folders, such as Program Files). Locking re-owns and
+// resets the ACL of everything beneath the directory, so on one of those it would rewrite ownership on files that are
+// not part of the install.
+//
+// A path is judged by what it points at, not by how it is spelled: it is made absolute, and links in it are resolved
+// as well, so a junction to the profiles directory is refused like the directory itself.
+func CheckLockTarget(dir, home string, protected ...string) error {
 	// Resolve a relative dir first: ".." or "." says nothing about what it points at until it is absolute
-	clean, err := filepath.Abs(dir)
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
-	if filepath.Dir(clean) == clean {
-		return errs.New("refusing to restrict %s: it is a filesystem root", dir)
+	homes := spellings(home)
+	var protectedDirs []string
+	for _, p := range protected {
+		protectedDirs = append(protectedDirs, spellings(p)...)
 	}
-	if home == "" {
-		return nil
+	var profilesRoots []string
+	for _, h := range homes {
+		// Profiles live side by side under one directory. When home sits directly under a root there is no such
+		// directory worth guarding, and refusing every child of a root would refuse any install under it.
+		if parent := filepath.Dir(h); filepath.Dir(parent) != parent {
+			profilesRoots = append(profilesRoots, parent)
+		}
 	}
-	// Paths on Windows compare case-insensitively; being conservative on other systems only refuses more
-	cleanLower := strings.ToLower(clean)
-	homeLower := strings.ToLower(filepath.Clean(home))
-	if cleanLower == homeLower || strings.HasPrefix(homeLower, strings.TrimSuffix(cleanLower, string(filepath.Separator))+string(filepath.Separator)) {
-		return errs.New("refusing to restrict %s: it is, or contains, your home directory %s", dir, home)
+
+	for _, candidate := range spellings(abs) {
+		if filepath.Dir(candidate) == candidate {
+			return errs.New("refusing to restrict %s: it is a filesystem root", dir)
+		}
+		for _, h := range homes {
+			if sameDir(candidate, h) || containsDir(candidate, h) {
+				return errs.New("refusing to restrict %s: it is, or contains, your home directory %s", dir, home)
+			}
+		}
+		for _, p := range protectedDirs {
+			if sameDir(candidate, p) {
+				return errs.New("refusing to restrict %s: it is a system folder", dir)
+			}
+		}
+		for _, root := range profilesRoots {
+			if sameDir(candidate, root) || sameDir(filepath.Dir(candidate), root) {
+				return errs.New("refusing to restrict %s: it holds, or is, a user profile", dir)
+			}
+		}
 	}
 	return nil
+}
+
+// spellings returns a path as given and with its links resolved, cleaned and without duplicates. An empty path has none.
+func spellings(path string) []string {
+	if path == "" {
+		return nil
+	}
+	clean := filepath.Clean(path)
+	if resolved := resolveExisting(clean); resolved != clean {
+		return []string{clean, resolved}
+	}
+	return []string{clean}
+}
+
+// resolveExisting resolves the links in the longest existing prefix of path, so a directory that does not exist yet
+// below a junction is still judged by where the junction leads.
+func resolveExisting(path string) string {
+	rest := ""
+	for p := path; ; {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return path
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
+}
+
+// Paths on Windows compare case-insensitively; being conservative on other systems only refuses more.
+func sameDir(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+// containsDir reports whether child lies below parent.
+func containsDir(parent, child string) bool {
+	parent = strings.TrimSuffix(strings.ToLower(filepath.Clean(parent)), string(filepath.Separator))
+	return strings.HasPrefix(strings.ToLower(filepath.Clean(child)), parent+string(filepath.Separator))
 }

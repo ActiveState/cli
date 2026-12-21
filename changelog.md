@@ -73,9 +73,12 @@ and this project adheres to
   no longer leaves the installed directory writable by every user, nor puts it ahead of the Windows directories in the
   system `PATH` (CWE-427). The directory is now owned by Administrators, with write access for SYSTEM and
   Administrators only, and its `PATH` entries go after the Windows directories. `state deploy` to the system `PATH` on
-  Windows now requires an explicit `--path`, and neither it nor the installer will restrict a drive root or a directory
-  that contains your home directory. An install under your user profile is left as it is, so non-elevated updates keep
-  working.
+  Windows now requires an explicit `--path`, locks that directory before the runtime is installed into it, and refuses
+  a drive root, the profiles directory, your home directory or a directory containing it, and system folders such as
+  `Program Files`. A link or junction left in the directory fails the lock unless it leads to a target owned by
+  SYSTEM, Administrators or TrustedInstaller. The State Tool installer does not restrict an install under your user
+  profile, so non-elevated updates keep working. Existing installs keep their old permissions and `PATH` position until
+  `state deploy --path <dir>` or the installer is run again as administrator.
 
 ## 0.48.1
 

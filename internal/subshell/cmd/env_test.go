@@ -316,6 +316,12 @@ func TestSystemPathWith(t *testing.T) {
 			want:    join(`C:\ProgramData\Oracle\Java\javapath`, `C:\Windows\system32`, `C:\Windows`, `C:\Perl64\bin`, `C:\Tools`),
 		},
 		{
+			name:    "a quoted Windows directory entry is recognised",
+			current: join(`C:\Windows`, `"C:\Windows\System32"`, `C:\Tools`),
+			entries: `C:\Perl64\bin`,
+			want:    join(`C:\Windows`, `"C:\Windows\System32"`, `C:\Perl64\bin`, `C:\Tools`),
+		},
+		{
 			name:    "matches the expanded root and %windir% without regard to case",
 			current: join(`c:\windows\System32`, `%windir%\System32\WindowsPowerShell\v1.0\`, `D:\Other`),
 			entries: `C:\Perl64\bin`,
