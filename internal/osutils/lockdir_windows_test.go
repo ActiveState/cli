@@ -155,6 +155,23 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 	})
 }
 
+func TestCheckLockTargetShortName(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	dir, err := os.MkdirTemp(home, "short name test ")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	short := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetShortPathName(windows.StringToUTF16Ptr(dir), &short[0], uint32(len(short)))
+	require.NoError(t, err)
+	shortDir := windows.UTF16ToString(short[:n])
+	if strings.EqualFold(shortDir, dir) {
+		t.Skip("8.3 short names are disabled on this volume")
+	}
+
+	assert.NoError(t, CheckLockTarget(shortDir, home), "a short spelling of a folder in your own profile is not another user's profile")
+}
+
 func TestLockDirToAdminsUntrustedParent(t *testing.T) {
 	isAdmin, err := IsAdmin()
 	require.NoError(t, err)

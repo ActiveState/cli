@@ -36,7 +36,10 @@ func CheckLockTarget(dir, home string, protected ...string) error {
 		}
 	}
 
-	for _, candidate := range spellings(abs) {
+	candidates := spellings(abs)
+	// The last spelling is the resolved one: links followed and, on Windows, 8.3 short names expanded
+	canonical := candidates[len(candidates)-1]
+	for _, candidate := range candidates {
 		if filepath.Dir(candidate) == candidate {
 			return errs.New("refusing to restrict %s: it is a filesystem root", dir)
 		}
@@ -51,7 +54,9 @@ func CheckLockTarget(dir, home string, protected ...string) error {
 			}
 		}
 		for _, root := range profilesRoots {
-			if sameDir(candidate, root) || (containsDir(root, candidate) && !underAny(candidate, homes)) {
+			// Whether it is your own profile or someone else's is decided on the resolved path: a short name such as
+			// C:\Users\RUNNER~1 spells your home differently, and a link in your home can lead into another profile.
+			if sameDir(candidate, root) || (containsDir(root, candidate) && !underAny(canonical, homes)) {
 				// Another user's profile, or anything in it: that user controls the parents and could swap the
 				// locked folder out for their own
 				return errs.New("refusing to restrict %s: it holds, or is in, another user's profile", dir)
