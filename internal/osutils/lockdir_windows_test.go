@@ -119,6 +119,19 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		assert.Error(t, err)
 	})
 
+	t.Run("a junction to a folder owned by the account running the lock is accepted", func(t *testing.T) {
+		// An elevated token's files are owned by the Administrators group on some machines and by the user account
+		// on others (a CI runner), so pin the user account explicitly.
+		tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+		require.NoError(t, err)
+		target := t.TempDir()
+		require.NoError(t, windows.SetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, tu.User.Sid, nil, nil, nil))
+		require.Equal(t, tu.User.Sid.String(), ownerOf(target))
+		dir := t.TempDir()
+		mkJunction(filepath.Join(dir, "out"), target)
+		assert.NoError(t, LockDirToAdmins(dir))
+	})
+
 	t.Run("a junction to an Administrators-owned folder outside the tree is accepted", func(t *testing.T) {
 		dir := t.TempDir()
 		mkJunction(filepath.Join(dir, "out"), t.TempDir())

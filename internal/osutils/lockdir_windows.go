@@ -23,8 +23,9 @@ const lockedDirSDDL = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9
 // lets any user create files there, and a file planted on the system PATH runs as whoever invokes it (CWE-427).
 // Every file and folder under dir is owned by Administrators and reset to inherit from dir alone, so a file a user
 // planted before the install neither keeps its owner nor an explicit grant. A link or junction is never followed: its
-// own owner and ACL are reset the same way, and it must lead to a target inside dir or owned by SYSTEM, Administrators
-// or TrustedInstaller, otherwise the lock fails (a link a user planted would keep dir's contents writable through it).
+// own owner and ACL are reset the same way, and it must lead to a target inside dir or owned by SYSTEM,
+// Administrators, TrustedInstaller or the account running the lock, otherwise the lock fails (a link a user planted
+// would keep dir's contents writable through it).
 // The target of a link that leaves dir is only checked for its owner, not locked.
 func LockDirToAdmins(dir string) error {
 	home, err := user.HomeDir()
@@ -85,7 +86,8 @@ func LockDirToAdmins(dir string) error {
 	})
 }
 
-// trustedOwners are the owners a link target may have: SYSTEM, Administrators and TrustedInstaller.
+// trustedOwners are the owners a link target may have besides the account running the lock: SYSTEM, Administrators and
+// TrustedInstaller.
 var trustedOwners = []string{"S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"}
 
 // lockLink resets the owner and ACL of the link itself, not of its target, then refuses a target a user could change.
@@ -127,6 +129,10 @@ func lockLink(path, dir string, owner *windows.SID, dacl *windows.ACL) error {
 		if targetOwner.String() == trusted {
 			return nil
 		}
+	}
+	// The account running the lock is an administrator, and it controls what it owns anyway
+	if tu, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && windows.EqualSid(targetOwner, tu.User.Sid) {
+		return nil
 	}
 	return errs.New("Refusing link %s: its target %s is owned by %s, so a user can change what runs through it", path, target, targetOwner)
 }
