@@ -72,22 +72,18 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
-	ownerOf := func(path string) string {
-		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-		require.NoError(t, err)
-		o, _, err := sd.Owner()
-		require.NoError(t, err)
-		return o.String()
-	}
-
 	t.Run("a junction inside the tree is reset and its target is the tree's own", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := filepath.Join(dir, "lib")
 		require.NoError(t, os.Mkdir(inner, 0755))
 		link := filepath.Join(dir, "alias")
 		mkJunction(link, inner)
+		grantEveryone(t, link)
+		require.Contains(t, linkSDDL(t, link), ";;;WD)", "the grant is on the junction itself")
 		require.NoError(t, LockDirToAdmins(dir))
-		assert.Equal(t, "S-1-5-32-544", ownerOf(link), "the junction itself is owned by Administrators")
+		got := linkSDDL(t, link)
+		assert.Contains(t, got, "O:BA", "the junction itself is owned by Administrators")
+		assert.NotContains(t, got, ";;;WD)", "the junction itself keeps no grant to Everyone")
 	})
 
 	t.Run("a junction that leads nowhere fails the lock", func(t *testing.T) {
@@ -121,8 +117,47 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 
 	t.Run("a junction that leaves the tree fails the lock, whoever owns its target", func(t *testing.T) {
 		dir := t.TempDir()
-		mkJunction(filepath.Join(dir, "out"), t.TempDir())
+		outside := t.TempDir()
+		before := sddl(t, outside)
+		mkJunction(filepath.Join(dir, "out"), outside)
 		assert.Error(t, LockDirToAdmins(dir))
+		assert.Equal(t, before, sddl(t, outside), "the junction's target is left alone")
+	})
+
+	t.Run("a junction that leaves the tree and comes back in fails the lock", func(t *testing.T) {
+		dir := t.TempDir()
+		inner := filepath.Join(dir, "lib")
+		require.NoError(t, os.Mkdir(inner, 0755))
+		relay := filepath.Join(t.TempDir(), "relay")
+		mkJunction(relay, inner)
+		mkJunction(filepath.Join(dir, "File"), relay)
+		assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked")
+	})
+
+	// The two ways a swap during the walk shows up: the entry itself is a junction by the time it is opened, or a folder
+	// above it is.
+	t.Run("an entry that became a junction after it was listed is not followed", func(t *testing.T) {
+		dir := t.TempDir()
+		outside := t.TempDir()
+		before := sddl(t, outside)
+		link := filepath.Join(dir, "swapped")
+		mkJunction(link, outside)
+		tree := newTestTree(t, dir)
+		assert.Error(t, tree.lockEntry(filepath.Join(tree.resolved, "swapped")))
+		assert.Equal(t, before, sddl(t, outside), "the junction's target is left alone")
+		assert.Contains(t, linkSDDL(t, link), "O:BA", "only the junction itself is changed")
+	})
+
+	t.Run("an entry below a folder that became a junction is refused before it changes", func(t *testing.T) {
+		dir := t.TempDir()
+		outside := t.TempDir()
+		victim := filepath.Join(outside, "victim")
+		require.NoError(t, os.WriteFile(victim, nil, 0644))
+		before := sddl(t, victim)
+		mkJunction(filepath.Join(dir, "swapped"), outside)
+		tree := newTestTree(t, dir)
+		assert.ErrorContains(t, tree.lockEntry(filepath.Join(tree.resolved, "swapped", "victim")), "it leads to")
+		assert.Equal(t, before, sddl(t, victim), "the file behind the junction is left alone")
 	})
 
 	t.Run("a lock target that is itself a junction is refused before anything changes", func(t *testing.T) {
@@ -152,6 +187,94 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		assert.Error(t, CheckLockTarget(alias, home), "a junction to the folder that holds home")
 		assert.Error(t, CheckLockTarget(filepath.Join(alias, "other"), home), "another profile through the junction")
 		assert.NoError(t, CheckLockTarget(filepath.Join(alias, "me", "Perl64"), home), "below home through the junction")
+	})
+}
+
+// newTestTree is the state LockDirToAdmins walks dir with.
+func newTestTree(t *testing.T, dir string) *lockedTree {
+	resolved, err := finalPath(dir)
+	require.NoError(t, err)
+	parse := func(sddl string) *windows.SECURITY_DESCRIPTOR {
+		sd, err := windows.SecurityDescriptorFromString(sddl)
+		require.NoError(t, err)
+		return sd
+	}
+	return &lockedTree{dir, resolved, parse(lockedDirSDDL), parse(inheritedDirSDDL), parse(inheritedFileSDDL)}
+}
+
+// openLink opens path itself, where the named calls follow a junction to its target.
+func openLink(t *testing.T, path string, access uint32) windows.Handle {
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	require.NoError(t, err)
+	return h
+}
+
+func linkSDDL(t *testing.T, path string) string {
+	h := openLink(t, path, windows.READ_CONTROL)
+	defer windows.CloseHandle(h)
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+	return sd.String()
+}
+
+func grantEveryone(t *testing.T, path string) {
+	h := openLink(t, path, windows.WRITE_DAC)
+	defer windows.CloseHandle(h)
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;WD)")
+	require.NoError(t, err)
+	require.NoError(t, windows.SetKernelObjectSecurity(h, windows.DACL_SECURITY_INFORMATION, sd))
+}
+
+func TestLockDirToAdminsEntries(t *testing.T) {
+	isAdmin, err := IsAdmin()
+	require.NoError(t, err)
+	if !isAdmin {
+		t.Skip("setting Administrators as owner needs an elevated token")
+	}
+
+	t.Run("an entry another program can write to fails the lock", func(t *testing.T) {
+		dir := t.TempDir()
+		f, err := os.Create(filepath.Join(dir, "open.pm"))
+		require.NoError(t, err)
+		assert.Error(t, LockDirToAdmins(dir))
+		require.NoError(t, f.Close())
+		assert.NoError(t, LockDirToAdmins(dir), "and locks once it is closed")
+	})
+
+	t.Run("hard links, as the runtime depot uses, are locked", func(t *testing.T) {
+		dir := t.TempDir()
+		original := filepath.Join(t.TempDir(), "original")
+		require.NoError(t, os.WriteFile(original, nil, 0644))
+		require.NoError(t, os.Link(original, filepath.Join(dir, "a")))
+		require.NoError(t, os.Link(original, filepath.Join(dir, "b")))
+		require.NoError(t, LockDirToAdmins(dir))
+		assert.Contains(t, sddl(t, filepath.Join(dir, "b")), "O:BA")
+	})
+
+	t.Run("a name that ends in a dot is locked, not its neighbour", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), nil, 0644))
+		dotted := `\\?\` + filepath.Join(dir, "x") + "."
+		require.NoError(t, os.WriteFile(dotted, nil, 0644))
+		t.Cleanup(func() { os.Remove(dotted) })
+		grantEveryone(t, dotted)
+		require.NoError(t, LockDirToAdmins(dir))
+		assert.NotContains(t, linkSDDL(t, dotted), ";;;WD)")
+	})
+
+	t.Run("what is created after the lock inherits it", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "site", "bin"), 0755))
+		require.NoError(t, LockDirToAdmins(dir))
+		later := filepath.Join(dir, "site", "bin", "later.bat")
+		require.NoError(t, os.WriteFile(later, nil, 0644))
+		got := sddl(t, later)
+		assert.Contains(t, got, "0x1200a9;;;BU)")
+		assert.Equal(t, 3, strings.Count(got, "(A;"), got)
+		assert.NoError(t, LockDirToAdmins(dir), "locking again works")
 	})
 }
 

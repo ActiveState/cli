@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"github.com/ActiveState/cli/internal/errs"
 	"github.com/ActiveState/cli/internal/osutils/user"
@@ -16,7 +17,14 @@ import (
 
 // lockedDirSDDL owns a directory by Administrators and, without inheriting from its parent, gives SYSTEM and
 // Administrators full control and Users read and execute, for it and everything under it.
-const lockedDirSDDL = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+const lockedDirSDDL = "O:BAD:PARAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+
+// inheritedDirSDDL and inheritedFileSDDL are what a folder and a file below lockedDirSDDL inherit from it, and nothing
+// else. They are spelled out because the call that applies them (see lockedTree.lock) does not compute inheritance.
+const (
+	inheritedDirSDDL  = "O:BAD:ARAI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1200a9;;;BU)"
+	inheritedFileSDDL = "O:BAD:ARAI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)"
+)
 
 // LockDirToAdmins makes dir and everything under it writable by administrators only. An elevated install that puts a
 // directory on the system PATH must call it: a directory created under a drive root inherits the root's ACL, which
@@ -29,8 +37,12 @@ const lockedDirSDDL = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9
 //
 // Every file and folder under dir is owned by Administrators and reset to inherit from dir alone, so a file a user
 // planted before the install neither keeps its owner nor an explicit grant. A link or junction under dir is never
-// followed: its own owner and ACL are reset the same way, and the lock fails unless it leads to somewhere inside dir,
-// since nothing outside dir is locked.
+// followed: its own owner and ACL are reset the same way, and the lock fails unless both the path it names and the end
+// of the chain it starts are inside dir, since nothing outside dir is locked.
+//
+// Each entry is checked and changed through one handle, so swapping it for a junction in between does not redirect the
+// change. The lock fails if another process has an entry open for writing or deletion. It cannot see a handle opened
+// before the lock with only the right to change permissions or attributes; such a handle keeps that right until closed.
 func LockDirToAdmins(dir string) error {
 	home, err := user.HomeDir()
 	if err != nil {
@@ -47,55 +59,128 @@ func LockDirToAdmins(dir string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
+	tree := &lockedTree{dir: dir}
+	for sddl, sd := range map[string]**windows.SECURITY_DESCRIPTOR{
+		lockedDirSDDL: &tree.rootSD, inheritedDirSDDL: &tree.dirSD, inheritedFileSDDL: &tree.fileSD,
+	} {
+		if *sd, err = windows.SecurityDescriptorFromString(sddl); err != nil {
+			return errs.Wrap(err, "Could not parse security descriptor %s", sddl)
+		}
+	}
+
+	root, err := openEntry(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// While root is open neither it nor a folder above it can be renamed or deleted, so what is checked by name from
+	// here on stays true. Comparing the two paths rules out that root was opened through a parent swapped since.
 	if err := checkLockParents(dir); err != nil {
 		return err
 	}
-	sd, err := windows.SecurityDescriptorFromString(lockedDirSDDL)
+	if tree.resolved, err = finalPathOf(root); err != nil {
+		return errs.Wrap(err, "Could not resolve %s", dir)
+	}
+	named, err := finalPath(dir)
 	if err != nil {
-		return errs.Wrap(err, "Could not parse security descriptor")
+		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return errs.Wrap(err, "Could not read owner from security descriptor")
+	if !sameDir(tree.resolved, named) {
+		return errs.New("refusing to restrict %s: it was replaced while it was being checked", dir)
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return errs.Wrap(err, "Could not read DACL from security descriptor")
-	}
-	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		owner, nil, dacl, nil); err != nil {
-		return errs.Wrap(err, "Could not lock %s to administrators", dir)
-	}
-
-	// An empty DACL set as unprotected leaves an entry with only what it inherits from its parent. It must be a real
-	// empty ACL: windows.ACLFromEntries(nil, nil) gives a NULL one, which leaves explicit grants in place.
-	emptySD, err := windows.SecurityDescriptorFromString("D:")
-	if err != nil {
-		return errs.Wrap(err, "Could not parse empty security descriptor")
-	}
-	inheritOnly, _, err := emptySD.DACL()
-	if err != nil {
-		return errs.Wrap(err, "Could not read empty DACL")
-	}
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return errs.Wrap(err, "Could not walk %s", path)
-		}
-		if path == dir {
-			return nil
-		}
-		if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
-			return lockLink(path, dir, owner, inheritOnly)
-		}
-		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION,
-			owner, nil, inheritOnly, nil); err != nil {
-			return errs.Wrap(err, "Could not reset the ACL of %s", path)
-		}
-		return nil
-	})
+	return tree.lock(root, tree.resolved, tree.rootSD)
 }
+
+// lockedTree is a folder being locked, with the security descriptors for itself and for the folders and files below it.
+type lockedTree struct {
+	dir                   string // as the caller named it, made absolute
+	resolved              string // as the operating system names it
+	rootSD, dirSD, fileSD *windows.SECURITY_DESCRIPTOR
+}
+
+// openEntry opens a file, folder or link itself, never what a link leads to, to inspect and lock it. It fails if another
+// process has the entry open for writing or deletion, and keeps others from opening it so until it is closed. Windows
+// only applies those sharing rules to a handle that can read, which is why it asks for FILE_READ_DATA (on a folder, the
+// right to list it).
+func openEntry(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(verbatim(path))
+	if err != nil {
+		return nil, errs.Wrap(err, "Could not convert %s", path)
+	}
+	h, err := windows.CreateFile(name,
+		windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
+		windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, errs.Wrap(err, "Could not open %s to restrict it; close any program that is using it", path)
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// lockEntry locks the entry at path, a resolved path below the locked folder, and everything under it.
+func (t *lockedTree) lockEntry(path string) error {
+	f, err := openEntry(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// A folder on the way here could have been turned into a junction since it was listed
+	opened, err := finalPathOf(f)
+	if err != nil {
+		return errs.Wrap(err, "Could not resolve %s", path)
+	}
+	if !sameDir(opened, path) {
+		return errs.New("Refusing %s: it leads to %s", path, opened)
+	}
+	return t.lock(f, path, nil)
+}
+
+// lock applies sd to an open entry, or what the entry should inherit if sd is nil, then locks everything under it. What
+// the entry is gets decided from the handle that is changed, not from a listing. SetKernelObjectSecurity changes only
+// that one object: SetSecurityInfo would also rewrite inherited entries on everything below it, finding it by name.
+func (t *lockedTree) lock(f *os.File, path string, sd *windows.SECURITY_DESCRIPTOR) error {
+	h := windows.Handle(f.Fd())
+	var info struct{ Attributes, ReparseTag uint32 } // FILE_ATTRIBUTE_TAG_INFO
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return errs.Wrap(err, "Could not inspect %s", path)
+	}
+	isDir := info.Attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	// Other reparse points, such as deduplicated files, hold their own content and do not lead anywhere
+	isLink := info.Attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && info.ReparseTag&reparseTagNameSurrogate != 0
+	switch {
+	case sd != nil && (isLink || !isDir):
+		return errs.New("refusing to restrict %s: it is not a plain folder", path)
+	case sd == nil && isDir:
+		sd = t.dirSD
+	case sd == nil:
+		sd = t.fileSD
+	}
+	if err := windows.SetKernelObjectSecurity(h, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, sd); err != nil {
+		return errs.Wrap(err, "Could not restrict %s to administrators", path)
+	}
+	if isLink {
+		return t.checkLink(path)
+	}
+	if !isDir {
+		return nil
+	}
+	// Listed after the folder is locked, so nothing can be added behind the listing
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		return errs.Wrap(err, "Could not list %s", path)
+	}
+	for _, name := range names {
+		if err := t.lockEntry(strings.TrimSuffix(path, `\`) + `\` + name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reparseTagNameSurrogate is the bit in a reparse tag that says the entry stands for another path, as symlinks and
+// junctions do.
+const reparseTagNameSurrogate = 0x20000000
 
 // trustedOwners are the owners a parent of the locked folder may have besides the account running the lock: SYSTEM,
 // Administrators and TrustedInstaller.
@@ -156,36 +241,34 @@ func isTrustedOwner(owner, runningAccount *windows.SID) bool {
 	return windows.EqualSid(owner, runningAccount)
 }
 
-// lockLink resets the owner and ACL of the link itself, not of its target, then refuses a link that leaves dir.
-func lockLink(path, dir string, owner *windows.SID, dacl *windows.ACL) error {
-	name, err := windows.UTF16PtrFromString(path)
+// checkLink refuses a link that leaves the locked folder. The path the link itself names must be inside: where its chain
+// ends is not enough, as the chain could leave through a link someone else can point elsewhere later. Every link inside
+// goes through this check, so a chain that starts inside stays inside.
+func (t *lockedTree) checkLink(path string) error {
+	target, err := os.Readlink(verbatim(path))
 	if err != nil {
-		return errs.Wrap(err, "Could not convert %s", path)
+		return errs.Wrap(err, "Refusing link %s: could not read where it points", path)
 	}
-	// Opening the reparse point itself, instead of what it leads to, keeps the change on the link
-	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_OWNER|windows.WRITE_DAC,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return errs.Wrap(err, "Could not open link %s", path)
+	switch {
+	case target == "":
+		return errs.New("Refusing link %s: it does not say where it points", path)
+	case filepath.IsAbs(target):
+	case filepath.VolumeName(target) != "":
+		return errs.New("Refusing link %s: it points to %s, which depends on the current directory", path, target)
+	case os.IsPathSeparator(target[0]):
+		target = filepath.VolumeName(path) + target
+	default:
+		target = filepath.Join(filepath.Dir(path), target)
 	}
-	defer windows.CloseHandle(h)
-	if err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION,
-		owner, nil, dacl, nil); err != nil {
-		return errs.Wrap(err, "Could not reset the ACL of link %s", path)
+	if !containsDir(t.dir, target) && !containsDir(t.resolved, target) {
+		return errs.New("Refusing link %s: it points to %s, outside the folder being locked", path, target)
 	}
-
-	target, err := finalPath(path)
+	end, err := finalPath(path)
 	if err != nil {
 		return errs.Wrap(err, "Refusing link %s: it does not lead anywhere that can be checked", path)
 	}
-	resolvedDir, err := finalPath(dir)
-	if err != nil {
-		return errs.Wrap(err, "Could not resolve %s", dir)
-	}
-	if !containsDir(resolvedDir, target) {
-		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, target)
+	if !containsDir(t.resolved, end) {
+		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, end)
 	}
 	return nil
 }
@@ -198,7 +281,7 @@ func resolveLinks(path string) (string, error) {
 // finalPath returns the path the operating system resolves path to once every link in it is followed. It fails when
 // the path leads nowhere. filepath.EvalSymlinks is not used: it can hand a junction back unresolved.
 func finalPath(path string) (string, error) {
-	name, err := windows.UTF16PtrFromString(path)
+	name, err := windows.UTF16PtrFromString(verbatim(path))
 	if err != nil {
 		return "", errs.Wrap(err, "Could not convert %s", path)
 	}
@@ -207,14 +290,20 @@ func finalPath(path string) (string, error) {
 	if err != nil {
 		return "", errs.Wrap(err, "Could not open %s", path)
 	}
-	defer windows.CloseHandle(h)
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	return finalPathOf(f)
+}
+
+// finalPathOf returns the path of an open file, folder or link.
+func finalPathOf(f *os.File) (string, error) {
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	n, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), 0)
 	if err != nil {
-		return "", errs.Wrap(err, "Could not resolve %s", path)
+		return "", errs.Wrap(err, "Could not resolve %s", f.Name())
 	}
 	if n > uint32(len(buf)) {
-		return "", errs.New("Path of %s is too long", path)
+		return "", errs.New("Path of %s is too long", f.Name())
 	}
 	resolved := windows.UTF16ToString(buf[:n])
 	// The final path comes with a \\?\ prefix, which \\?\UNC\ extends to network paths
@@ -222,4 +311,16 @@ func finalPath(path string) (string, error) {
 		return `\\` + resolved[len(`\\?\UNC\`):], nil
 	}
 	return strings.TrimPrefix(resolved, `\\?\`), nil
+}
+
+// verbatim returns an absolute path in the \\?\ form, which Windows takes as it is: a name that ends in a dot or a space
+// would otherwise open its neighbour without one.
+func verbatim(path string) string {
+	switch {
+	case strings.HasPrefix(path, `\\?\`) || !filepath.IsAbs(path):
+		return path
+	case strings.HasPrefix(path, `\\`):
+		return `\\?\UNC\` + path[2:]
+	}
+	return `\\?\` + path
 }

@@ -277,7 +277,8 @@ func (d *Deploy) configure(params *Params) error {
 				return locale.NewInputError("err_deploy_runtime_outside_path", "The runtime at [ACTIONABLE]{{.V0}}[/RESET] is not inside [ACTIONABLE]{{.V1}}[/RESET], so it cannot be put on the system PATH. Remove the [ACTIONABLE]cache:[/RESET] setting from the project file, or deploy with [ACTIONABLE]--user[/RESET].", rti.Path(), params.Path)
 			}
 		}
-		// Run locked params.Path before the install; this re-checks the runtime folder inside it
+		// Lock the folder that goes on the PATH. A separate `state deploy install` may not have locked it, so this is
+		// not only a re-check.
 		if err := d.lockForSystemPath(rti.Path()); err != nil {
 			return err
 		}
