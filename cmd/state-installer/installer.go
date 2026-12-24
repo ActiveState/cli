@@ -279,7 +279,7 @@ func installedOnPath(installRoot, channel string) (bool, string, error) {
 	return false, installRoot, nil
 }
 
-// isUnderUserProfile returns whether the install path is inside the current user's home directory.
+// isUnderUserProfile returns whether the install path is the current user's home directory or lies inside it.
 func (i *Installer) isUnderUserProfile() (bool, error) {
 	home, err := user.HomeDir()
 	if err != nil {

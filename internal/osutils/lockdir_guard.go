@@ -8,14 +8,13 @@ import (
 )
 
 // CheckLockTarget refuses a directory that LockDirToAdmins must never take over: a filesystem root, the home
-// directory or any directory that contains it, the directory that holds the profiles and anything in another user's profile, and each
-// of the protected directories given (the caller names the system folders, such as Program Files). Locking re-owns and
-// resets the ACL of everything beneath the directory, so on one of those it would rewrite ownership on files that are
-// not part of the install.
+// directory or any directory that contains it, the directory that holds the profiles and anything in another user's
+// profile, and each of the protected directories given (the caller names the system folders, such as Program Files).
+// Locking re-owns and resets the ACL of everything beneath the directory, so on one of those it would rewrite ownership
+// on files that are not part of the install.
 //
-// A path is judged by what it points at, not by how it is spelled: it is made absolute, and links in it are resolved
-// as well (junctions included on Windows, see resolveLinks), so a junction to the profiles directory is refused like
-// the directory itself.
+// A path is made absolute, then judged both as spelled and with the links in it resolved (junctions included on
+// Windows, see resolveLinks), so a junction to the profiles directory is refused like the directory itself.
 func CheckLockTarget(dir, home string, protected ...string) error {
 	// Resolve a relative dir first: ".." or "." says nothing about what it points at until it is absolute
 	abs, err := filepath.Abs(dir)
