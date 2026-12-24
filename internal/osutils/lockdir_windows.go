@@ -85,7 +85,7 @@ func LockDirToAdmins(dir string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
-	if !samePath(tree.resolved, named) {
+	if tree.resolved != named {
 		return errs.New("refusing to restrict %s: it was replaced while it was being checked", dir)
 	}
 	return tree.lock(root, tree.resolved, tree.rootSD)
@@ -129,7 +129,7 @@ func (t *lockedTree) lockEntry(path string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", path)
 	}
-	if !samePath(opened, path) {
+	if opened != path {
 		return errs.New("Refusing %s: it leads to %s", path, opened)
 	}
 	return t.lock(f, path, nil)
@@ -267,7 +267,9 @@ func (t *lockedTree) checkLink(path string) error {
 	if err != nil {
 		return errs.Wrap(err, "Refusing link %s: it does not lead anywhere that can be checked", path)
 	}
-	if !isInside(t.resolved, end) {
+	// Both paths come from the operating system in the case the names are stored in, so this one is exact. It catches a
+	// target that differs from the locked folder only in case, below a parent that is set to be case-sensitive.
+	if !strings.HasPrefix(end, t.resolved+`\`) {
 		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, end)
 	}
 	return nil

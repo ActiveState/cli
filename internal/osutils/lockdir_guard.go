@@ -118,13 +118,13 @@ func containsDir(parent, child string) bool {
 	return strings.HasPrefix(strings.ToLower(filepath.Clean(child)), parent+string(filepath.Separator))
 }
 
-// samePath reports whether a and b are certainly the same path. It ignores the case of ASCII letters only, which every
-// Windows file system does too, so it never equates two names that can exist side by side.
+// samePath reports whether a and b are the same path, ignoring the case of ASCII letters only. Windows ignores that too,
+// except below a folder that was set to be case-sensitive.
 func samePath(a, b string) bool {
 	return foldASCII(filepath.Clean(a)) == foldASCII(filepath.Clean(b))
 }
 
-// isInside reports whether child certainly lies below parent, comparing like samePath.
+// isInside reports whether child lies below parent, comparing like samePath.
 func isInside(parent, child string) bool {
 	parent = strings.TrimSuffix(foldASCII(filepath.Clean(parent)), string(filepath.Separator))
 	return strings.HasPrefix(foldASCII(filepath.Clean(child)), parent+string(filepath.Separator))

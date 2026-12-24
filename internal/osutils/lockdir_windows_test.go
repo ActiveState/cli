@@ -151,6 +151,19 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		}
 	})
 
+	t.Run("a junction to the same name in another case fails the lock below a case-sensitive parent", func(t *testing.T) {
+		base := t.TempDir()
+		if out, err := exec.Command("fsutil", "file", "setCaseSensitiveInfo", base, "enable").CombinedOutput(); err != nil {
+			t.Skipf("case-sensitive folders are not available: %s", out)
+		}
+		dir := filepath.Join(base, "kit")
+		outside := filepath.Join(base, "KIT", "bin")
+		require.NoError(t, os.MkdirAll(outside, 0755))
+		require.NoError(t, os.Mkdir(dir, 0755))
+		mkJunction(filepath.Join(dir, "bin"), outside)
+		assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked")
+	})
+
 	// The two ways a swap during the walk shows up: the entry itself is a junction by the time it is opened, or a folder
 	// above it is.
 	t.Run("an entry that became a junction after it was listed is not followed", func(t *testing.T) {
