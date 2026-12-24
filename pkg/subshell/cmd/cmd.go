@@ -81,11 +81,15 @@ func (v *SubShell) WriteUserEnv(cfg sscommon2.Configurable, env map[string]strin
 			if err != nil {
 				return err
 			}
-			if path != "" {
-				path = ";" + path
+			if userScope {
+				// Windows appends the user PATH to the system PATH, so it cannot shadow system32
+				if path != "" {
+					path = ";" + path
+				}
+				value = v + path
+			} else {
+				value = systemPathWith(path, v, os.Getenv("SystemRoot"))
 			}
-
-			value = v + path
 		}
 
 		// Set key/value in the user environment

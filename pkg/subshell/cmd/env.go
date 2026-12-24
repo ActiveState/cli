@@ -131,3 +131,44 @@ func (c *CmdEnv) GetUnsafe(name string) string {
 	}
 	return r
 }
+
+// systemPathWith returns the system PATH value current with entries placed after the last Windows directory in it, or
+// at its end when it names none. A directory placed ahead of system32 in the system PATH can shadow Windows' own
+// programs for every process on the machine, including services (CWE-427), so a runtime must not go there.
+// windowsRoot is the expanded Windows directory, such as C:\Windows.
+func systemPathWith(current, entries, windowsRoot string) string {
+	if current == "" {
+		return entries
+	}
+	const sep = ";" // the registry PATH is always ;-separated, whatever the host
+	parts := strings.Split(current, sep)
+	last := -1
+	for i, part := range parts {
+		if isWindowsDir(part, windowsRoot) {
+			last = i
+		}
+	}
+	if last == -1 {
+		return current + sep + entries
+	}
+	result := append([]string{}, parts[:last+1]...)
+	result = append(result, entries)
+	result = append(result, parts[last+1:]...)
+	return strings.Join(result, sep)
+}
+
+// isWindowsDir reports whether a PATH entry is the Windows directory or lies under it, named either through
+// %SystemRoot% or %windir% or by its expanded path.
+func isWindowsDir(entry, windowsRoot string) bool {
+	entry = strings.ToLower(strings.Trim(strings.TrimSpace(entry), `"`))
+	roots := []string{"%systemroot%", "%windir%"}
+	if windowsRoot != "" {
+		roots = append(roots, strings.ToLower(strings.TrimRight(windowsRoot, `\/`)))
+	}
+	for _, root := range roots {
+		if entry == root || strings.HasPrefix(entry, root+`\`) || strings.HasPrefix(entry, root+`/`) {
+			return true
+		}
+	}
+	return false
+}
