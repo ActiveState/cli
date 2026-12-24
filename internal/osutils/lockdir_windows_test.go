@@ -72,6 +72,13 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
 		require.NoError(t, err, string(out))
 	}
+	caseSensitiveDir := func(t *testing.T) string {
+		dir := t.TempDir()
+		if out, err := exec.Command("fsutil", "file", "setCaseSensitiveInfo", dir, "enable").CombinedOutput(); err != nil {
+			t.Skipf("case-sensitive folders are not available: %s", out)
+		}
+		return dir
+	}
 	t.Run("a junction inside the tree is reset and its target is the tree's own", func(t *testing.T) {
 		dir := t.TempDir()
 		inner := filepath.Join(dir, "lib")
@@ -146,22 +153,42 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 			require.Empty(t, entries, "the file system keeps the two names apart")
 			before := sddl(t, outside)
 			mkJunction(filepath.Join(dir, "bin"), outside)
-			assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked", name)
+			assert.ErrorContains(t, LockDirToAdmins(dir), "it points to", name)
 			assert.Equal(t, before, sddl(t, outside), "the lookalike is left alone")
 		}
 	})
 
 	t.Run("a junction to the same name in another case fails the lock below a case-sensitive parent", func(t *testing.T) {
-		base := t.TempDir()
-		if out, err := exec.Command("fsutil", "file", "setCaseSensitiveInfo", base, "enable").CombinedOutput(); err != nil {
-			t.Skipf("case-sensitive folders are not available: %s", out)
-		}
+		base := caseSensitiveDir(t)
 		dir := filepath.Join(base, "kit")
 		outside := filepath.Join(base, "KIT", "bin")
 		require.NoError(t, os.MkdirAll(outside, 0755))
 		require.NoError(t, os.Mkdir(dir, 0755))
 		mkJunction(filepath.Join(dir, "bin"), outside)
-		assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked")
+		assert.ErrorContains(t, LockDirToAdmins(dir), "it points to")
+	})
+
+	t.Run("a junction that comes back in through the same name in another case fails the lock", func(t *testing.T) {
+		base := caseSensitiveDir(t)
+		dir := filepath.Join(base, "kit")
+		inner := filepath.Join(dir, "lib")
+		require.NoError(t, os.MkdirAll(inner, 0755))
+		relay := filepath.Join(base, "KIT", "relay")
+		require.NoError(t, os.Mkdir(filepath.Dir(relay), 0755))
+		mkJunction(relay, inner)
+		mkJunction(filepath.Join(dir, "bin"), relay)
+		assert.ErrorContains(t, LockDirToAdmins(dir), "it points to")
+	})
+
+	t.Run("a junction may spell the tree as the caller or as the file system does", func(t *testing.T) {
+		stored := filepath.Join(t.TempDir(), "Kit")
+		require.NoError(t, os.MkdirAll(filepath.Join(stored, "lib"), 0755))
+		asCalled := filepath.Join(filepath.Dir(stored), "KIT")
+		resolved, err := finalPath(stored)
+		require.NoError(t, err)
+		mkJunction(filepath.Join(stored, "called"), filepath.Join(asCalled, "lib"))
+		mkJunction(filepath.Join(stored, "resolved"), filepath.Join(resolved, "lib"))
+		assert.NoError(t, LockDirToAdmins(asCalled))
 	})
 
 	// The two ways a swap during the walk shows up: the entry itself is a junction by the time it is opened, or a folder
@@ -181,6 +208,21 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 	t.Run("an entry below a folder that became a junction is refused before it changes", func(t *testing.T) {
 		dir := t.TempDir()
 		outside := t.TempDir()
+		victim := filepath.Join(outside, "victim")
+		require.NoError(t, os.WriteFile(victim, nil, 0644))
+		before := sddl(t, victim)
+		mkJunction(filepath.Join(dir, "swapped"), outside)
+		tree := newTestTree(t, dir)
+		assert.ErrorContains(t, tree.lockEntry(filepath.Join(tree.resolved, "swapped", "victim")), "it leads to")
+		assert.Equal(t, before, sddl(t, victim), "the file behind the junction is left alone")
+	})
+
+	t.Run("an entry below a folder that became a junction to the same name in another case is refused", func(t *testing.T) {
+		base := caseSensitiveDir(t)
+		dir := filepath.Join(base, "kit")
+		outside := filepath.Join(base, "KIT", "swapped")
+		require.NoError(t, os.Mkdir(dir, 0755))
+		require.NoError(t, os.MkdirAll(outside, 0755))
 		victim := filepath.Join(outside, "victim")
 		require.NoError(t, os.WriteFile(victim, nil, 0644))
 		before := sddl(t, victim)

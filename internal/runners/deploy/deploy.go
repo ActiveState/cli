@@ -221,7 +221,7 @@ func (d *Deploy) install(params *Params, commitID strfmt.UUID) (rerr error) {
 
 // locksBeforeInstall reports whether Run must lock params.Path before installing into it: on Windows, for a one-shot
 // deploy to the system PATH, and for an elevated `state deploy install` given an explicit --path, whose runtime an
-// elevated `state deploy configure` would later put on the system PATH. The cwd is never locked.
+// elevated `state deploy configure` would later put on the system PATH. Without --path nothing is locked.
 func (d *Deploy) locksBeforeInstall(params *Params, explicitPath bool) (bool, error) {
 	if rt.GOOS != "windows" || !explicitPath {
 		return false, nil

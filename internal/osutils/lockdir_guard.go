@@ -97,7 +97,7 @@ func resolveExisting(path string) string {
 
 // sameDir and containsDir decide what to refuse. They ignore case the way Unicode does, which equates a few names the
 // file system keeps apart, such as K and the Kelvin sign; here that only refuses more. What is accepted because of where
-// it lies must use samePath and isInside instead.
+// it lies must use samePath and isInside, or an exact comparison, instead.
 func sameDir(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }

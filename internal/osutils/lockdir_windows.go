@@ -260,15 +260,17 @@ func (t *lockedTree) checkLink(path string) error {
 	default:
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	if !isInside(t.dir, target) && !isInside(t.resolved, target) {
+	// Exact, with the folder spelled as the caller did or as Windows does: below a folder set to be case-sensitive, KIT
+	// can sit next to kit. A link that spells the locked folder in any other case is refused too.
+	target = filepath.Clean(target)
+	if !strings.HasPrefix(target, t.dir+`\`) && !strings.HasPrefix(target, t.resolved+`\`) {
 		return errs.New("Refusing link %s: it points to %s, outside the folder being locked", path, target)
 	}
 	end, err := finalPath(path)
 	if err != nil {
 		return errs.Wrap(err, "Refusing link %s: it does not lead anywhere that can be checked", path)
 	}
-	// Both paths come from the operating system in the case the names are stored in, so this one is exact. It catches a
-	// target that differs from the locked folder only in case, below a parent that is set to be case-sensitive.
+	// Exact as well: both paths come from the operating system, in the case the names are stored in
 	if !strings.HasPrefix(end, t.resolved+`\`) {
 		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, end)
 	}

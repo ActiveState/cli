@@ -70,7 +70,7 @@ func TestCheckLockTargetLinks(t *testing.T) {
 	assert.NoError(t, CheckLockTarget(filepath.Join(alias, "me", "Perl64"), home), "below home through the link is still allowed")
 }
 
-// Names that Unicode case folding equates and the file system does not: the Kelvin sign with k, dotted capital I with i.
+// Names that strings.ToLower equates and the file system does not: the Kelvin sign with k, dotted capital I with i.
 func TestStrictPathComparison(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "x")
 	for name, lookalike := range map[string]string{"kit": "\u212Ait", "Runtime": "Runt\u0130me", "\xed\xa0\x80": "\xed\xa0\x81"} {
