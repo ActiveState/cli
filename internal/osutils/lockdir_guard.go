@@ -95,15 +95,17 @@ func resolveExisting(path string) string {
 	}
 }
 
-// Paths on Windows compare case-insensitively; being conservative on other systems only refuses more.
+// sameDir and containsDir decide what to refuse. They ignore case the way Unicode does, which equates a few names the
+// file system keeps apart, such as K and the Kelvin sign; here that only refuses more. What is accepted because of where
+// it lies must use samePath and isInside instead.
 func sameDir(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
-// underAny reports whether path is one of dirs or lies below one of them.
+// underAny reports whether path is one of dirs or lies below one of them. It exempts paths, so it is strict about case.
 func underAny(path string, dirs []string) bool {
 	for _, d := range dirs {
-		if sameDir(path, d) || containsDir(d, path) {
+		if samePath(path, d) || isInside(d, path) {
 			return true
 		}
 	}
@@ -114,4 +116,28 @@ func underAny(path string, dirs []string) bool {
 func containsDir(parent, child string) bool {
 	parent = strings.TrimSuffix(strings.ToLower(filepath.Clean(parent)), string(filepath.Separator))
 	return strings.HasPrefix(strings.ToLower(filepath.Clean(child)), parent+string(filepath.Separator))
+}
+
+// samePath reports whether a and b are certainly the same path. It ignores the case of ASCII letters only, which every
+// Windows file system does too, so it never equates two names that can exist side by side.
+func samePath(a, b string) bool {
+	return foldASCII(filepath.Clean(a)) == foldASCII(filepath.Clean(b))
+}
+
+// isInside reports whether child certainly lies below parent, comparing like samePath.
+func isInside(parent, child string) bool {
+	parent = strings.TrimSuffix(foldASCII(filepath.Clean(parent)), string(filepath.Separator))
+	return strings.HasPrefix(foldASCII(filepath.Clean(child)), parent+string(filepath.Separator))
+}
+
+// foldASCII lowercases ASCII letters. It works on bytes because Windows names need not be valid Unicode, and mapping
+// runes would turn different invalid ones into the same replacement character.
+func foldASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

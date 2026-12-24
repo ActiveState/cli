@@ -85,7 +85,7 @@ func LockDirToAdmins(dir string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", dir)
 	}
-	if !sameDir(tree.resolved, named) {
+	if !samePath(tree.resolved, named) {
 		return errs.New("refusing to restrict %s: it was replaced while it was being checked", dir)
 	}
 	return tree.lock(root, tree.resolved, tree.rootSD)
@@ -100,8 +100,8 @@ type lockedTree struct {
 
 // openEntry opens a file, folder or link itself, never what a link leads to, to inspect and lock it. It fails if another
 // process has the entry open for writing or deletion, and keeps others from opening it so until it is closed. Windows
-// only applies those sharing rules to a handle that can read, which is why it asks for FILE_READ_DATA (on a folder, the
-// right to list it).
+// checks share modes only for a handle that asks to read, write or execute the data or to delete the entry, which is why
+// it asks for FILE_READ_DATA (on a folder, the right to list it).
 func openEntry(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(verbatim(path))
 	if err != nil {
@@ -129,7 +129,7 @@ func (t *lockedTree) lockEntry(path string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not resolve %s", path)
 	}
-	if !sameDir(opened, path) {
+	if !samePath(opened, path) {
 		return errs.New("Refusing %s: it leads to %s", path, opened)
 	}
 	return t.lock(f, path, nil)
@@ -260,14 +260,14 @@ func (t *lockedTree) checkLink(path string) error {
 	default:
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	if !containsDir(t.dir, target) && !containsDir(t.resolved, target) {
+	if !isInside(t.dir, target) && !isInside(t.resolved, target) {
 		return errs.New("Refusing link %s: it points to %s, outside the folder being locked", path, target)
 	}
 	end, err := finalPath(path)
 	if err != nil {
 		return errs.Wrap(err, "Refusing link %s: it does not lead anywhere that can be checked", path)
 	}
-	if !containsDir(t.resolved, end) {
+	if !isInside(t.resolved, end) {
 		return errs.New("Refusing link %s: it leads to %s, outside the folder being locked", path, end)
 	}
 	return nil

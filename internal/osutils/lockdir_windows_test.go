@@ -134,6 +134,23 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked")
 	})
 
+	t.Run("a junction to a lookalike folder next to the tree fails the lock", func(t *testing.T) {
+		for name, lookalike := range map[string]string{"kit": "\u212Ait", "inst": "\u0130nst"} {
+			base := t.TempDir()
+			dir := filepath.Join(base, name)
+			outside := filepath.Join(base, lookalike, "bin")
+			require.NoError(t, os.Mkdir(dir, 0755))
+			require.NoError(t, os.MkdirAll(outside, 0755), "the file system keeps the two names apart")
+			entries, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Empty(t, entries, "the file system keeps the two names apart")
+			before := sddl(t, outside)
+			mkJunction(filepath.Join(dir, "bin"), outside)
+			assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked", name)
+			assert.Equal(t, before, sddl(t, outside), "the lookalike is left alone")
+		}
+	})
+
 	// The two ways a swap during the walk shows up: the entry itself is a junction by the time it is opened, or a folder
 	// above it is.
 	t.Run("an entry that became a junction after it was listed is not followed", func(t *testing.T) {

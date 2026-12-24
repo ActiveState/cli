@@ -69,3 +69,25 @@ func TestCheckLockTargetLinks(t *testing.T) {
 	assert.Error(t, CheckLockTarget(filepath.Join(alias, "other"), home), "another profile through the link, not created yet")
 	assert.NoError(t, CheckLockTarget(filepath.Join(alias, "me", "Perl64"), home), "below home through the link is still allowed")
 }
+
+// Names that Unicode case folding equates and the file system does not: the Kelvin sign with k, dotted capital I with i.
+func TestStrictPathComparison(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "x")
+	for name, lookalike := range map[string]string{"kit": "\u212Ait", "Runtime": "Runt\u0130me", "\xed\xa0\x80": "\xed\xa0\x81"} {
+		dir, other := filepath.Join(root, name), filepath.Join(root, lookalike)
+		assert.False(t, samePath(dir, other), "%q and %q", name, lookalike)
+		assert.False(t, isInside(dir, filepath.Join(other, "bin")), "%q and %q", name, lookalike)
+	}
+	dir := filepath.Join(root, "Kit")
+	assert.True(t, samePath(dir, filepath.Join(root, "kIT")))
+	assert.True(t, isInside(dir, filepath.Join(root, "kIT", "bin")))
+	assert.False(t, isInside(dir, dir))
+	assert.False(t, isInside(dir, filepath.Join(root, "Kitchen")))
+}
+
+func TestCheckLockTargetLookalikeProfile(t *testing.T) {
+	users := filepath.Join(t.TempDir(), "Users")
+	home := filepath.Join(users, "kim")
+	assert.NoError(t, CheckLockTarget(filepath.Join(users, "KIM", "Perl64"), home), "your own profile, in another case")
+	assert.Error(t, CheckLockTarget(filepath.Join(users, "\u212Aim", "Perl64"), home), "a lookalike of your profile is someone else's")
+}
