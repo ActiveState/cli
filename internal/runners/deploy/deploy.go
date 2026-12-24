@@ -95,6 +95,10 @@ func (d *Deploy) Run(params *Params) error {
 		if !isAdmin {
 			return locale.NewError("err_deploy_admin_privileges_required", "Administrator rights are required for this command to modify the system PATH.  If you want to deploy to the user environment, please adjust the command line flags.")
 		}
+		if rt.GOOS == "windows" && params.Path == "" {
+			// The deploy directory is locked to administrators, recursively. Never guess it from the working directory.
+			return locale.NewInputError("err_deploy_system_path_required", "Deploying to the system PATH restricts the deploy directory to administrators, so it needs an explicit directory. Please pass [ACTIONABLE]--path[/RESET], or use [ACTIONABLE]--user[/RESET] to deploy to the user environment.")
+		}
 	}
 
 	commitID, err := d.commitID(params.Namespace)
@@ -102,10 +106,24 @@ func (d *Deploy) Run(params *Params) error {
 		return locale.WrapError(err, "err_deploy_commitid", "Could not grab commit ID for project: {{.V0}}.", params.Namespace.String())
 	}
 
+	explicitPath := params.Path != ""
 	if params.Path == "" {
 		params.Path, err = os.Getwd()
 		if err != nil {
 			return errs.Wrap(err, "Could not get current working directory")
+		}
+	}
+
+	if lockFirst, err := d.locksBeforeInstall(params, explicitPath); err != nil {
+		return err
+	} else if lockFirst {
+		// Lock the directory before the runtime is written into it. Under a drive root it would otherwise keep the
+		// inherited rights of Users to create files for the whole install, and a file planted then survives the lock.
+		if err := fileutils.MkdirUnlessExists(params.Path); err != nil {
+			return locale.WrapError(err, "err_deploy_mkdir", "Could not create [ACTIONABLE]{{.V0}}[/RESET].", params.Path)
+		}
+		if err := d.lockForSystemPath(params.Path); err != nil {
+			return err
 		}
 	}
 
@@ -201,6 +219,37 @@ func (d *Deploy) install(params *Params, commitID strfmt.UUID) (rerr error) {
 	return nil
 }
 
+// locksBeforeInstall reports whether Run must lock params.Path before installing into it: on Windows, for a one-shot
+// deploy to the system PATH, and for an elevated `state deploy install` given an explicit --path, whose runtime an
+// elevated `state deploy configure` would later put on the system PATH. Without --path nothing is locked.
+func (d *Deploy) locksBeforeInstall(params *Params, explicitPath bool) (bool, error) {
+	if rt.GOOS != "windows" || !explicitPath {
+		return false, nil
+	}
+	switch d.step {
+	case UnsetStep:
+		return !params.UserScope, nil
+	case InstallStep:
+		isAdmin, err := osutils.IsAdmin()
+		if err != nil {
+			return false, errs.Wrap(err, "Could not check for administrator rights")
+		}
+		return isAdmin, nil
+	}
+	return false, nil
+}
+
+// lockForSystemPath restricts write access to dir to administrators, as the runtime in it is going on the system PATH.
+func (d *Deploy) lockForSystemPath(dir string) error {
+	if rt.GOOS == "windows" {
+		d.output.Notice(locale.Tl("deploy_lock_dir", "Restricting write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators, as it goes on the system PATH", dir))
+	}
+	if err := osutils.LockDirToAdmins(dir); err != nil {
+		return locale.WrapError(err, "err_deploy_lock_dir", "Could not restrict write access to [ACTIONABLE]{{.V0}}[/RESET] to administrators.", dir)
+	}
+	return nil
+}
+
 func (d *Deploy) configure(params *Params) error {
 	proj, err := project.FromPath(params.Path)
 	if err != nil {
@@ -219,6 +268,21 @@ func (d *Deploy) configure(params *Params) error {
 	d.output.Notice(output.Title(locale.Tr("deploy_configure_shell", d.subshell.Shell())))
 
 	env := rti.Env(false).Variables
+
+	if !params.UserScope {
+		// The folder that goes on the PATH is rti.Path(). An existing project file's cache: can put it outside
+		// --path, where nothing locked it before the install, so refuse that rather than lock it after the fact.
+		if rt.GOOS == "windows" {
+			if inside, err := fileutils.PathContainsParent(rti.Path(), params.Path); err != nil || !inside {
+				return locale.NewInputError("err_deploy_runtime_outside_path", "The runtime at [ACTIONABLE]{{.V0}}[/RESET] is not inside [ACTIONABLE]{{.V1}}[/RESET], so it cannot be put on the system PATH. Remove the [ACTIONABLE]cache:[/RESET] setting from the project file, or deploy with [ACTIONABLE]--user[/RESET].", rti.Path(), params.Path)
+			}
+		}
+		// Lock the folder that goes on the PATH. A separate `state deploy install` may not have locked it, so this is
+		// not only a re-check.
+		if err := d.lockForSystemPath(rti.Path()); err != nil {
+			return err
+		}
+	}
 
 	// Configure available shells
 	err = subshell.ConfigureAvailableShells(d.subshell, d.cfg, env, sscommon.DeployID, params.UserScope)

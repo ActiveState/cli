@@ -69,6 +69,21 @@ and this project adheres to
 - Updated `github.com/labstack/echo/v4` to v4.16.3 to remediate CVE-2026-118653.
 - Updated to Go 1.27.5 and `golang.org/x/net` v0.64.0 to remediate CVE-2026-97044, CVE-2026-97047, CVE-2026-97048,
   CVE-2026-97049, CVE-2026-97050 and CVE-2026-97053 in `net/http`, `mime/multipart` and `encoding/json`.
+- On Windows, an elevated install (`state deploy` without `--user`, or the State Tool installer run as administrator)
+  no longer leaves the installed directory writable by every user, nor puts it ahead of the Windows directories in the
+  system `PATH` (CWE-427). The directory is now owned by Administrators, with write access for SYSTEM and
+  Administrators only, and its `PATH` entries go after the Windows directories. `state deploy` to the system `PATH` on
+  Windows now requires an explicit `--path`. The one-shot `state deploy`, and an elevated `state deploy install
+  --path`, lock that directory before the runtime is installed into it; a separate `state deploy configure` locks a
+  runtime installed without elevation only afterwards, and refuses one that a project file's `cache:` put outside
+  `--path`. The lock refuses a drive root, the profiles directory, your home directory or a directory containing it,
+  anything in another user's profile, system folders such as `Program Files`, a directory that is or lies below a link
+  or junction, and a directory that exists or has a parent owned by anyone but SYSTEM, Administrators,
+  TrustedInstaller or the installing administrator. It fails on a link or junction inside the directory that points
+  outside it, even if it leads back in, and on a file or folder that another program has open for writing. The State
+  Tool installer does not restrict an install under your user profile, so non-elevated updates keep working. Existing
+  installs keep their old permissions and `PATH` position until `state deploy --path <dir>` or the installer is run
+  again as administrator.
 
 ## 0.48.1
 
