@@ -141,6 +141,20 @@ func TestLockDirToAdminsJunctions(t *testing.T) {
 		assert.ErrorContains(t, LockDirToAdmins(dir), "outside the folder being locked")
 	})
 
+	t.Run("a junction to the locked folder itself fails the lock and says so", func(t *testing.T) {
+		dir := t.TempDir()
+		mkJunction(filepath.Join(dir, "back"), dir)
+		assert.ErrorContains(t, LockDirToAdmins(dir), "it points to the folder being locked itself")
+	})
+
+	t.Run("a junction whose chain ends at the locked folder itself fails the lock and says so", func(t *testing.T) {
+		dir := t.TempDir()
+		back := filepath.Join(dir, "z")
+		mkJunction(back, dir)
+		mkJunction(filepath.Join(dir, "a"), back) // listed, and so checked, before z
+		assert.ErrorContains(t, LockDirToAdmins(dir), "it leads to the folder being locked itself")
+	})
+
 	t.Run("a junction to a lookalike folder next to the tree fails the lock", func(t *testing.T) {
 		for name, lookalike := range map[string]string{"kit": "\u212Ait", "inst": "\u0130nst"} {
 			base := t.TempDir()
