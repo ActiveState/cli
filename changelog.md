@@ -80,10 +80,10 @@ and this project adheres to
   anything in another user's profile, system folders such as `Program Files`, a directory that is or lies below a link
   or junction, and a directory that exists or has a parent owned by anyone but SYSTEM, Administrators,
   TrustedInstaller or the installing administrator. It fails on a link or junction inside the directory that points
-  outside it, even if it leads back in, or that names it in a different case, and on a file or folder that another
-  program has open for writing. The State Tool installer does not restrict an install under your user profile, so
-  non-elevated updates keep working. Existing installs keep their old permissions and `PATH` position until `state
-  deploy --path <dir>` or the installer is run again as administrator.
+  outside it, even if it leads back in, and on a file or folder that another program has open for writing. The State
+  Tool installer does not restrict an install under your user profile, so non-elevated updates keep working. Existing
+  installs keep their old permissions and `PATH` position until `state deploy --path <dir>` or the installer is run
+  again as administrator.
 
 ## 0.48.1
 
