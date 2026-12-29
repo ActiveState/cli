@@ -288,6 +288,16 @@ func execute(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher,
 		}
 	}
 
+	if err := detectAndInstall(out, cfg, an, params, usingDefaultInstallPath); err != nil {
+		return err
+	}
+
+	return postInstallEvents(out, cfg, an, params)
+}
+
+// detectAndInstall looks at what is at the install path and installs or updates the State Tool there, unless another
+// channel is already installed.
+func detectAndInstall(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher, params *Params, usingDefaultInstallPath bool) error {
 	// Detect installed state tool
 	stateToolInstalled, installPath, err := installedOnPath(params.path, constants.ChannelName)
 	if err != nil {
@@ -355,8 +365,7 @@ func execute(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher,
 		out.Print(fmt.Sprintf("State Tool Package Manager is already installed at [NOTICE]%s[/RESET]. To reinstall use the [ACTIONABLE]--force[/RESET] flag.", installPath))
 		an.Event(anaConst.CatInstallerFunnel, "already-installed")
 		params.isUpdate = true
-
-		return postInstallEvents(out, cfg, an, params)
+		return nil
 	}
 
 	if err := installOrUpdateFromLocalSource(out, cfg, an, payloadPath, params); err != nil {
@@ -364,7 +373,7 @@ func execute(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher,
 	}
 	storeInstallSource(params.sourceInstaller)
 
-	return postInstallEvents(out, cfg, an, params)
+	return nil
 }
 
 // installOrUpdateFromLocalSource is invoked when we're performing an installation where the payload is already provided
