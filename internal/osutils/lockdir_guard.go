@@ -77,6 +77,15 @@ func spellings(path string) []string {
 	return []string{clean}
 }
 
+// CanonicalPath returns path made absolute, with the links in the part of it that exists resolved.
+func CanonicalPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", errs.Wrap(err, "Could not resolve %s", path)
+	}
+	return resolveExisting(abs), nil
+}
+
 // resolveExisting resolves the links in the longest existing prefix of path, so a directory that does not exist yet
 // below a junction is still judged by where the junction leads.
 func resolveExisting(path string) string {
