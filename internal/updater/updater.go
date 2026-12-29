@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/gofrs/flock"
 
@@ -99,9 +98,11 @@ type UpdateInstaller struct {
 	AvailableUpdate *AvailableUpdate
 	Origin          *Origin
 
-	url    string
-	tmpDir string
-	an     analytics.Dispatcher
+	url         string
+	unpackDir   string // temporary directory that the archive is unpacked into
+	payloadPath string // directory in unpackDir that holds the installer
+	cache       *archiveCache
+	an          analytics.Dispatcher
 }
 
 // NewUpdateInstallerByOrigin returns an instance of Update. Allowing origin to
@@ -149,9 +150,9 @@ func (u *UpdateInstaller) ShouldInstall() bool {
 }
 
 func (u *UpdateInstaller) DownloadAndUnpack() (string, error) {
-	if u.tmpDir != "" {
-		// To facilitate callers explicitly calling this method we cache the tmp dir and just return it if it's set
-		return u.tmpDir, nil
+	if u.payloadPath != "" {
+		// To facilitate callers explicitly calling this method we cache the payload path and just return it if it's set
+		return u.payloadPath, nil
 	}
 
 	tmpDir, err := os.MkdirTemp("", "state-update")
@@ -160,17 +161,30 @@ func (u *UpdateInstaller) DownloadAndUnpack() (string, error) {
 		u.analyticsEvent(anaConst.ActUpdateDownload, anaConst.UpdateLabelFailed, msg)
 		return "", errs.Wrap(err, msg)
 	}
+	u.unpackDir = tmpDir
 
 	if err := NewFetcher(u.an).Fetch(u, tmpDir); err != nil {
+		u.removeUnpacked()
 		return "", errs.Wrap(err, "Could not download and unpack update")
 	}
 
-	payloadDir := tmpDir
+	u.payloadPath = tmpDir
 	if legacyDir := filepath.Join(tmpDir, constants.LegacyToplevelInstallArchiveDir); fileutils.DirExists(legacyDir) {
-		payloadDir = legacyDir
+		u.payloadPath = legacyDir
 	}
-	u.tmpDir = payloadDir
-	return u.tmpDir, nil
+	return u.payloadPath, nil
+}
+
+// removeUnpacked removes the unpacked update, if there is one.
+func (u *UpdateInstaller) removeUnpacked() {
+	if u.unpackDir == "" {
+		return
+	}
+	logging.Debug("Cleaning up temporary update directory: %s", u.unpackDir)
+	if err := os.RemoveAll(u.unpackDir); err != nil {
+		multilog.Error("Unable to remove update directory '%s': %v", u.unpackDir, err)
+	}
+	u.unpackDir, u.payloadPath = "", ""
 }
 
 func (u *UpdateInstaller) prepareInstall(installTargetPath string, args []string) (string, []string, error) {
@@ -244,6 +258,9 @@ func (u *UpdateInstaller) InstallBlocking(installTargetPath string, args ...stri
 	}
 	defer rtutils.Closer(fileLock.Unlock, &rerr)
 
+	defer u.removeUnpacked()
+	u.cache = openArchiveCache()
+
 	var installerPath string
 	installerPath, args, err = u.prepareInstall(installTargetPath, args)
 	if err != nil {
@@ -259,19 +276,13 @@ func (u *UpdateInstaller) InstallBlocking(installTargetPath string, args ...stri
 	if err != nil {
 		return errs.Wrap(err, "Could not run installer")
 	}
-
-	// installerPath looks like "<tempDir>/state-update\d{10}/state-install/state-installer".
-	updateDir := filepath.Dir(filepath.Dir(installerPath))
-	logging.Debug("Cleaning up temporary update directory: %s", updateDir)
-	if strings.HasPrefix(filepath.Base(updateDir), "state-update") {
-		err = os.RemoveAll(updateDir)
-		if err != nil {
-			multilog.Error("Unable to remove update directory '%s': %v", updateDir, err)
+	if u.cache != nil {
+		if err := u.checkInstalled(args[0]); err != nil {
+			logging.Warning("Not clearing the update cache, could not confirm that update %s is installed in %s: %s",
+				u.AvailableUpdate.Version, args[0], errs.JoinMessage(err))
+		} else {
+			u.cache.prune("")
 		}
-	} else {
-		// Do not report to rollbar, but log the error for our integration tests to catch.
-		logging.Error("Did not remove temporary update directory. "+
-			"installerPath: %s\nupdateDir: %s\nExpected a 'state-update' prefix for the latter", installerPath, updateDir)
 	}
 
 	u.analyticsEvent(anaConst.ActUpdateInstall, anaConst.UpdateLabelSuccess, "")

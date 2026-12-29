@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- A State Tool update that fails no longer leaves its unpacked files in the temporary directory.
+- When a State Tool update fails after its download was verified, or its installer finishes without changing the
+  installed version, another attempt at the same update within a week can reuse that download instead of starting over.
+  The download is not kept when running as administrator or root, or when disk space is low.
+
 ## 0.48.2
 
 ### Added
