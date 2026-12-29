@@ -12,6 +12,8 @@ and this project adheres to
 
 - Installing or updating the State Tool now waits for the running `state-svc` process to exit instead of only for it to
   stop answering, and no longer fails with "Unable to stop state-svc process" when that process exits by itself.
+- Two State Tool installers run by the same user no longer change the same install path at the same time. The second one
+  waits for up to 30 seconds, then stops without installing. An elevated installer goes ahead after that wait.
 
 ## 0.48.2
 

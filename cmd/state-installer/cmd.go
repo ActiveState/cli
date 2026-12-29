@@ -21,6 +21,7 @@ import (
 	"github.com/ActiveState/cli/internal/fileutils"
 	"github.com/ActiveState/cli/internal/installation"
 	"github.com/ActiveState/cli/internal/installation/storage"
+	"github.com/ActiveState/cli/internal/installmgr"
 	"github.com/ActiveState/cli/internal/locale"
 	"github.com/ActiveState/cli/internal/logging"
 	"github.com/ActiveState/cli/internal/multilog"
@@ -298,6 +299,12 @@ func execute(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher,
 // detectAndInstall looks at what is at the install path and installs or updates the State Tool there, unless another
 // channel is already installed.
 func detectAndInstall(out output.Outputer, cfg *config.Instance, an analytics.Dispatcher, params *Params, usingDefaultInstallPath bool) error {
+	unlock, err := installmgr.Lock(params.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	// Detect installed state tool
 	stateToolInstalled, installPath, err := installedOnPath(params.path, constants.ChannelName)
 	if err != nil {
