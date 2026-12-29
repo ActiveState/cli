@@ -58,48 +58,58 @@ func stopSvc(installPath string) error {
 		return nil
 	}
 
-	procs, err := process.Processes()
+	procs, err := svcProcesses()
 	if err != nil {
-		return errs.Wrap(err, "Could not get list of running processes")
+		return errs.Wrap(err, "Could not find service processes")
+	}
+	for _, p := range procs {
+		if err := stopSvcProcess(p, constants.ServiceCommandName+osutils.ExeExtension); err != nil {
+			return errs.Wrap(err, "Could not stop service process")
+		}
 	}
 
-	// This is a bit heavy handed but ensures that there are
-	// no running state-svc processes which could lead to
-	// errors when updating
+	return nil
+}
+
+// svcProcesses returns the running state-svc processes.
+func svcProcesses() ([]*process.Process, error) {
+	procs, err := process.Processes()
+	if err != nil {
+		return nil, errs.Wrap(err, "Could not get list of running processes")
+	}
+
+	var found []*process.Process
 	for _, p := range procs {
 		n, err := p.Name()
 		if err != nil {
 			logging.Debug("Could not get process name: %v", err) // maybe we don't have permission
 			continue
 		}
-
-		svcName := constants.ServiceCommandName + osutils.ExeExtension
-		if n == svcName {
-			exe, err := p.Exe()
-			if err != nil {
-				if runtime.GOOS == "darwin" && strings.Contains(err.Error(), "bad call to lsof") {
-					// There's nothing we can do about this, so just debug log it.
-					logging.Debug("Could not get executable path for state-svc process, error: %v", err)
-					continue
-				}
-				multilog.Error("Could not get executable path for state-svc process, error: %v", err)
-				continue
-			}
-
-			if !strings.Contains(strings.ToLower(exe), "activestate") {
-				multilog.Error("Found state-svc process in unexpected directory: %s", exe)
-				continue
-			}
-
-			logging.Debug("Found running state-svc process with PID %d, at %s", p.Pid, exe)
-			err = stopSvcProcess(p, n)
-			if err != nil {
-				return errs.Wrap(err, "Could not stop service process")
-			}
+		if n != constants.ServiceCommandName+osutils.ExeExtension {
+			continue
 		}
+
+		exe, err := p.Exe()
+		if err != nil {
+			if runtime.GOOS == "darwin" && strings.Contains(err.Error(), "bad call to lsof") {
+				// There's nothing we can do about this, so just debug log it.
+				logging.Debug("Could not get executable path for state-svc process, error: %v", err)
+				continue
+			}
+			multilog.Error("Could not get executable path for state-svc process, error: %v", err)
+			continue
+		}
+
+		if !strings.Contains(strings.ToLower(exe), "activestate") {
+			multilog.Error("Found state-svc process in unexpected directory: %s", exe)
+			continue
+		}
+
+		logging.Debug("Found running state-svc process with PID %d, at %s", p.Pid, exe)
+		found = append(found, p)
 	}
 
-	return nil
+	return found, nil
 }
 
 func stopSvcProcess(proc *process.Process, name string) error {
