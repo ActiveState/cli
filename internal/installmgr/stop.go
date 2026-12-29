@@ -5,7 +5,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ActiveState/cli/internal/condition"
@@ -44,15 +43,7 @@ func stopSvc(installPath string) error {
 		return locale.WrapError(err, "err_service_exec_dir", "", installPath)
 	}
 
-	if fileutils.FileExists(svcExec) {
-		exitCode, _, err := osutils.Execute(svcExec, []string{"stop"}, nil)
-		if err != nil {
-			// We don't return these errors because we want to fall back on killing the process
-			multilog.Error("Stopping %s returned error: %s", constants.SvcAppName, errs.JoinMessage(err))
-		} else if exitCode != 0 {
-			multilog.Error("Stopping %s exited with code %d", constants.SvcAppName, exitCode)
-		}
-	}
+	grace := askToStop(svcExec)
 
 	if condition.OnCI() { // prevent killing valid parallel instances while on CI
 		return nil
@@ -62,13 +53,44 @@ func stopSvc(installPath string) error {
 	if err != nil {
 		return errs.Wrap(err, "Could not find service processes")
 	}
+	return stopProcesses(procs, svcExec, grace)
+}
+
+// stopProcesses stops the given service processes. Those that run askedExec, which sent the stop request, share the
+// grace period. The others are killed right away.
+func stopProcesses(procs []*process.Process, askedExec string, grace time.Duration) error {
+	deadline := time.Now().Add(grace)
 	for _, p := range procs {
-		if err := stopSvcProcess(p, constants.ServiceCommandName+osutils.ExeExtension); err != nil {
-			return errs.Wrap(err, "Could not stop service process")
+		var wait time.Duration
+		if exe, err := p.Exe(); err == nil && isSameFile(exe, askedExec) {
+			wait = time.Until(deadline)
+		}
+		if err := stopProcess(&osProcess{p}, wait, killTimeout); err != nil {
+			return errs.Wrap(err, "Could not stop %s process %d", constants.ServiceCommandName, p.Pid)
 		}
 	}
-
 	return nil
+}
+
+// isSameFile compares the files rather than their paths, which can differ in case, links or Windows short names.
+func isSameFile(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// askToStop has the service executable stop the running service. It returns how long to wait for the service process to
+// exit, which is not at all if that failed.
+func askToStop(svcExec string) time.Duration {
+	if !fileutils.FileExists(svcExec) {
+		return 0
+	}
+	if _, _, err := osutils.Execute(svcExec, []string{"stop"}, nil); err != nil {
+		// We don't return these errors because we want to fall back on killing the process
+		multilog.Error("Stopping %s returned error: %s", constants.SvcAppName, errs.JoinMessage(err))
+		return 0
+	}
+	return exitTimeout
 }
 
 // svcProcesses returns the running state-svc processes.
@@ -110,69 +132,4 @@ func svcProcesses() ([]*process.Process, error) {
 	}
 
 	return found, nil
-}
-
-func stopSvcProcess(proc *process.Process, name string) error {
-	// Process library does not have support for sending signals to Windows processes
-	if runtime.GOOS == "windows" {
-		return killProcess(proc, name)
-	}
-
-	signalErrs := make(chan error)
-	go func() {
-		signalErrs <- proc.SendSignal(syscall.SIGTERM)
-	}()
-
-	select {
-	case err := <-signalErrs:
-		if err != nil {
-			multilog.Error("Could not send SIGTERM to %s  process, error: %v", name, err)
-			return killProcess(proc, name)
-		}
-
-		running, err := proc.IsRunning()
-		if err != nil {
-			return errs.Wrap(err, "Could not check if %s is still running, error: %v", name, err)
-		}
-		if running {
-			return killProcess(proc, name)
-		}
-
-		logging.Debug("Stopped %s process with SIGTERM", name)
-		return nil
-	case <-time.After(time.Second):
-		return killProcess(proc, name)
-	}
-}
-
-func killProcess(proc *process.Process, name string) error {
-	children, err := proc.Children()
-	if err == nil {
-		for _, c := range children {
-			err = c.Kill()
-			if err != nil {
-				if osutils.IsAccessDeniedError(err) {
-					return locale.WrapExternalError(err, "err_insufficient_permissions")
-				} else if errors.Is(err, os.ErrProcessDone) {
-					return nil
-				}
-				return errs.Wrap(err, "Could not kill child process of %s", name)
-			}
-		}
-	} else {
-		logging.Error("Could not get child process: %v", err)
-	}
-
-	err = proc.Kill()
-	if err != nil {
-		if osutils.IsAccessDeniedError(err) {
-			return locale.WrapExternalError(err, "err_insufficient_permissions")
-		} else if errors.Is(err, os.ErrProcessDone) {
-			return nil
-		}
-		return errs.Wrap(err, "Could not kill %s process", name)
-	}
-
-	logging.Debug("Stopped %s process with SIGKILL", name)
-	return nil
 }

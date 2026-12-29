@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- Installing or updating the State Tool now waits for the running `state-svc` process to exit instead of only for it to
+  stop answering, and no longer fails with "Unable to stop state-svc process" when that process exits by itself.
+
 ## 0.48.2
 
 ### Added
