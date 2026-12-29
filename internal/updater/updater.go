@@ -101,6 +101,7 @@ type UpdateInstaller struct {
 	url         string
 	unpackDir   string // temporary directory that the archive is unpacked into
 	payloadPath string // directory in unpackDir that holds the installer
+	cache       *archiveCache
 	an          analytics.Dispatcher
 }
 
@@ -258,6 +259,7 @@ func (u *UpdateInstaller) InstallBlocking(installTargetPath string, args ...stri
 	defer rtutils.Closer(fileLock.Unlock, &rerr)
 
 	defer u.removeUnpacked()
+	u.cache = openArchiveCache()
 
 	var installerPath string
 	installerPath, args, err = u.prepareInstall(installTargetPath, args)
@@ -273,6 +275,14 @@ func (u *UpdateInstaller) InstallBlocking(installTargetPath string, args ...stri
 	_, _, err = osutils.ExecuteAndPipeStd(installerPath, args, envs)
 	if err != nil {
 		return errs.Wrap(err, "Could not run installer")
+	}
+	if u.cache != nil {
+		if err := u.checkInstalled(args[0]); err != nil {
+			logging.Warning("Not clearing the update cache, could not confirm that update %s is installed in %s: %s",
+				u.AvailableUpdate.Version, args[0], errs.JoinMessage(err))
+		} else {
+			u.cache.prune("")
+		}
 	}
 
 	u.analyticsEvent(anaConst.ActUpdateInstall, anaConst.UpdateLabelSuccess, "")

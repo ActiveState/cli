@@ -33,9 +33,15 @@ func NewFetcher(an analytics.Dispatcher) *Fetcher {
 }
 
 func (f *Fetcher) Fetch(update *UpdateInstaller, targetDir string) error {
-	b, err := f.download(update)
-	if err != nil {
-		return err
+	b := update.cache.load(update.AvailableUpdate.Sha256)
+	if b != nil {
+		logging.Debug("Using cached update")
+	} else {
+		var err error
+		if b, err = f.download(update); err != nil {
+			return err
+		}
+		update.cache.store(update.AvailableUpdate.Sha256, b)
 	}
 
 	logging.Debug("Preparing target dir: %s", targetDir)

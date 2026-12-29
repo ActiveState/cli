@@ -11,6 +11,9 @@ and this project adheres to
 ### Fixed
 
 - A State Tool update that fails no longer leaves its unpacked files in the temporary directory.
+- When a State Tool update fails after its download was verified, or its installer finishes without changing the
+  installed version, another attempt at the same update within a week can reuse that download instead of starting over.
+  The download is not kept when running as administrator or root, or when disk space is low.
 
 ## 0.48.2
 

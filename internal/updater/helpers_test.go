@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,8 @@ import (
 	"github.com/ActiveState/cli/internal/analytics/client/blackhole"
 	"github.com/ActiveState/cli/internal/analytics/dimensions"
 	"github.com/ActiveState/cli/internal/constants"
+	"github.com/ActiveState/cli/internal/installation"
+	"github.com/ActiveState/cli/internal/osutils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,29 +42,48 @@ func (r *eventRecorder) EventWithLabel(_, action, label string, dims ...*dimensi
 	r.events = append(r.events, event)
 }
 
-// archiveWithInstaller returns an update archive, in the format of the current
-// platform, whose installer runs the given shell script.
+const (
+	installMarker = `{"channel":"release","version":"1.0.0"}`
+
+	// installPayload is a script that installs the update that it is part of.
+	installPayload = `cp -R "$(dirname "$0")/." "$1"`
+)
+
+// archiveWithInstaller returns an archive of State Tool 1.0.0, in the format of
+// the current platform, whose installer runs the given shell script.
 func archiveWithInstaller(t *testing.T, script string) []byte {
 	t.Helper()
-	name := constants.LegacyToplevelInstallArchiveDir + "/" + InstallerName
-	content := []byte("#!/bin/sh\n" + script + "\n")
+	files := []struct{ name, content string }{
+		{InstallerName, "#!/bin/sh\n" + script + "\n"},
+		{installation.InstallDirMarker, installMarker},
+		{"bin/" + constants.StateCmd + osutils.ExeExtension, "state 1.0.0"},
+	}
 
 	var buf bytes.Buffer
 	if runtime.GOOS == "windows" {
 		zw := zip.NewWriter(&buf)
-		w, err := zw.Create(name)
-		require.NoError(t, err)
-		_, err = w.Write(content)
-		require.NoError(t, err)
+		for _, f := range files {
+			w, err := zw.Create(constants.LegacyToplevelInstallArchiveDir + "/" + f.name)
+			require.NoError(t, err)
+			_, err = w.Write([]byte(f.content))
+			require.NoError(t, err)
+		}
 		require.NoError(t, zw.Close())
 		return buf.Bytes()
 	}
 
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(content))}))
-	_, err := tw.Write(content)
-	require.NoError(t, err)
+	for _, f := range files {
+		header := &tar.Header{
+			Name: constants.LegacyToplevelInstallArchiveDir + "/" + f.name,
+			Mode: 0755,
+			Size: int64(len(f.content)),
+		}
+		require.NoError(t, tw.WriteHeader(header))
+		_, err := tw.Write([]byte(f.content))
+		require.NoError(t, err)
+	}
 	require.NoError(t, tw.Close())
 	require.NoError(t, gz.Close())
 	return buf.Bytes()
@@ -115,4 +138,14 @@ func unpackDirs(t *testing.T, tmp string) []string {
 	dirs, err := filepath.Glob(filepath.Join(tmp, "state-update*"))
 	require.NoError(t, err)
 	return dirs
+}
+
+// fileNames lists a directory, which counts as empty if it cannot be read.
+func fileNames(dir string) string {
+	entries, _ := os.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
 }
