@@ -33,28 +33,9 @@ func NewFetcher(an analytics.Dispatcher) *Fetcher {
 }
 
 func (f *Fetcher) Fetch(update *UpdateInstaller, targetDir string) error {
-	logging.Debug("Fetching update: %s", update.url)
-	resp, err := f.retryhttp.Get(update.url)
+	b, err := f.download(update)
 	if err != nil {
-		msg := fmt.Sprintf("Fetch %s failed", update.url)
-		f.analyticsEvent(update.AvailableUpdate.Version, msg)
-		return errs.Wrap(err, msg)
-	}
-
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		if err2, ok := err.(net.Error); ok && err2.Timeout() {
-			return locale.WrapExternalError(err, "err_user_network_timeout", "", locale.Tr("err_user_network_solution", constants.ForumsURL))
-		}
-		msg := "Could not read response body"
-		f.analyticsEvent(update.AvailableUpdate.Version, msg)
-		return errs.Wrap(err, msg)
-	}
-
-	if err := verifySha(b, update.AvailableUpdate.Sha256); err != nil {
-		msg := "Could not verify sha256"
-		f.analyticsEvent(update.AvailableUpdate.Version, msg)
-		return errs.Wrap(err, msg)
+		return err
 	}
 
 	logging.Debug("Preparing target dir: %s", targetDir)
@@ -87,6 +68,35 @@ func (f *Fetcher) Fetch(update *UpdateInstaller, targetDir string) error {
 	}
 
 	return nil
+}
+
+// download returns the update archive after checking it against the expected sha256.
+func (f *Fetcher) download(update *UpdateInstaller) ([]byte, error) {
+	logging.Debug("Fetching update: %s", update.url)
+	resp, err := f.retryhttp.Get(update.url)
+	if err != nil {
+		msg := fmt.Sprintf("Fetch %s failed", update.url)
+		f.analyticsEvent(update.AvailableUpdate.Version, msg)
+		return nil, errs.Wrap(err, "%s", msg)
+	}
+
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if err2, ok := err.(net.Error); ok && err2.Timeout() {
+			return nil, locale.WrapExternalError(err, "err_user_network_timeout", "", locale.Tr("err_user_network_solution", constants.ForumsURL))
+		}
+		msg := "Could not read response body"
+		f.analyticsEvent(update.AvailableUpdate.Version, msg)
+		return nil, errs.Wrap(err, "%s", msg)
+	}
+
+	if err := verifySha(b, update.AvailableUpdate.Sha256); err != nil {
+		msg := "Could not verify sha256"
+		f.analyticsEvent(update.AvailableUpdate.Version, msg)
+		return nil, errs.Wrap(err, "%s", msg)
+	}
+
+	return b, nil
 }
 
 func (f *Fetcher) analyticsEvent(version, msg string) {
