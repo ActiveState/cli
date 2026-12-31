@@ -42,7 +42,9 @@ func NewDirs(base string) (*Dirs, error) {
 	work := filepath.Join(base, "work")
 	defaultBin := filepath.Join(base, "cache", "bin")
 	sockRoot := filepath.Join(base, "sock")
-	homeDir := filepath.Join(base, "home")
+	// Like a real profile, home gets a parent of its own: an elevated install on Windows refuses to install next to
+	// the user's home directory, where other users' profiles are.
+	homeDir := filepath.Join(base, "home", "user")
 	tempDir := filepath.Join(base, "temp")
 
 	subdirs := []string{config, cache, bin, work, defaultBin, sockRoot, homeDir, tempDir}
